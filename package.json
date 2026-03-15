@@ -1,6 +1,6 @@
 {
   "name": "tyconoforge",
-  "version": "0.1.0-beta.0",
+  "version": "0.1.0",
   "description": "Declarative pixel art rendering engine — characters, tiles, and sprites",
   "author": "Seongsu Kang",
   "license": "MIT",
