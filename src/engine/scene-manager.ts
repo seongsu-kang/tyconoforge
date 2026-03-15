@@ -1,320 +1,415 @@
 /* =========================================================
-   SCENE MANAGER — Scene Stack with Lifecycle
+   SCENE MANAGER — Scene lifecycle with transitions
 
-   Manages scene transitions with async enter/exit hooks,
-   scene stack for pause/resume, and data passing.
+   Features:
+   - Scene lifecycle (enter/update/render/exit)
+   - Scene stack for overlays/menus
+   - Transition effects (fade, slide, none)
+   - Data passing between scenes
+   - GameLoop integration
    ========================================================= */
 
-import { eventBus } from './event-bus';
+import { GameLoop } from './game-loop';
+import { EventBus } from './event-bus';
+
+export type TransitionEffect = 'fade' | 'slide' | 'none';
 
 export interface Scene {
-  /** Unique scene name */
-  name: string;
-  /** Called when scene becomes active (optional async) */
-  enter?(data?: any): void | Promise<void>;
-  /** Called every frame while scene is active */
-  update?(dt: number): void;
-  /** Called every frame to render scene */
-  render?(ctx: CanvasRenderingContext2D): void;
-  /** Called when scene is removed or replaced (optional async) */
-  exit?(): void | Promise<void>;
-  /** Called when scene is paused (another scene pushed on top) */
-  pause?(): void;
-  /** Called when scene is resumed (top scene popped) */
-  resume?(): void;
-}
-
-/* ── Scene Manager Implementation ──────────────────── */
-
-class SceneManager {
-  private scenes = new Map<string, Scene>();
-  private sceneStack: Scene[] = [];
-  private transitioning = false;
-  private transitionEffect: TransitionEffect | null = null;
+  /**
+   * Called when scene becomes active.
+   * @param data - Optional data passed from previous scene
+   */
+  enter(data?: any): void;
 
   /**
-   * Register a scene for later use.
-   * @param name - Unique scene identifier
-   * @param scene - Scene implementation
+   * Called every frame during update phase.
+   * @param dt - Delta time in seconds
    */
-  registerScene(name: string, scene: Scene): void {
+  update(dt: number): void;
+
+  /**
+   * Called every frame during render phase.
+   * @param ctx - Canvas rendering context
+   */
+  render(ctx: CanvasRenderingContext2D): void;
+
+  /**
+   * Called when scene becomes inactive.
+   */
+  exit(): void;
+}
+
+interface SceneEntry {
+  name: string;
+  scene: Scene;
+}
+
+interface SceneTransition {
+  effect: TransitionEffect;
+  duration: number;
+  elapsed: number;
+  fromScene: string | null;
+  toScene: string;
+  data?: any;
+}
+
+/* ── Scene Manager Implementation ──────────────────────── */
+
+export class SceneManager {
+  private gameLoop: GameLoop;
+  private eventBus: EventBus;
+
+  // Scene registry
+  private scenes: Map<string, Scene> = new Map();
+
+  // Scene stack (top = current active scene)
+  private sceneStack: SceneEntry[] = [];
+
+  // Transition state
+  private transition: SceneTransition | null = null;
+
+  // Canvas for rendering
+  private canvas: HTMLCanvasElement | null = null;
+  private ctx: CanvasRenderingContext2D | null = null;
+
+  constructor(gameLoop: GameLoop, eventBus: EventBus) {
+    this.gameLoop = gameLoop;
+    this.eventBus = eventBus;
+  }
+
+  /**
+   * Set canvas for rendering scenes.
+   */
+  setCanvas(canvas: HTMLCanvasElement): void {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+  }
+
+  /**
+   * Register a scene with a unique name.
+   */
+  register(name: string, scene: Scene): void {
     if (this.scenes.has(name)) {
       console.warn(`[SceneManager] Scene "${name}" already registered, overwriting`);
     }
-    this.scenes.set(name, { ...scene, name });
+    this.scenes.set(name, scene);
   }
 
   /**
-   * Push a new scene onto the stack (pauses current scene).
-   * @param name - Scene name (must be registered)
-   * @param data - Optional data to pass to scene.enter()
+   * Unregister a scene.
    */
-  async pushScene(name: string, data?: any): Promise<void> {
-    if (this.transitioning) {
-      console.warn('[SceneManager] Already transitioning, ignoring pushScene');
-      return;
-    }
+  unregister(name: string): void {
+    this.scenes.delete(name);
+  }
 
+  /**
+   * Switch to a new scene, replacing the entire stack.
+   * @param name - Scene name
+   * @param data - Optional data to pass to new scene
+   * @param transition - Transition effect (default: 'none')
+   */
+  switch(name: string, data?: any, transition: TransitionEffect = 'none'): void {
     const scene = this.scenes.get(name);
     if (!scene) {
-      throw new Error(`[SceneManager] Scene "${name}" not registered`);
+      console.error(`[SceneManager] Scene "${name}" not found`);
+      return;
     }
 
-    this.transitioning = true;
-
-    // Pause current scene
     const currentScene = this.getCurrentScene();
-    if (currentScene?.pause) {
-      currentScene.pause();
+    const currentName = this.sceneStack.length > 0 ? this.sceneStack[this.sceneStack.length - 1].name : null;
+
+    // Start transition
+    if (transition !== 'none') {
+      this.transition = {
+        effect: transition,
+        duration: this.getTransitionDuration(transition),
+        elapsed: 0,
+        fromScene: currentName,
+        toScene: name,
+        data,
+      };
+    } else {
+      // Immediate switch
+      this.performSwitch(name, scene, data);
     }
-
-    // Enter new scene
-    this.sceneStack.push(scene);
-    eventBus.emit('scene:enter', { name, data });
-
-    if (scene.enter) {
-      await scene.enter(data);
-    }
-
-    this.transitioning = false;
   }
 
   /**
-   * Pop the top scene from the stack (resumes previous scene).
+   * Push a new scene onto the stack (keeps previous scenes paused).
+   * Useful for overlays, menus, dialogs.
    */
-  async popScene(): Promise<void> {
-    if (this.transitioning) {
-      console.warn('[SceneManager] Already transitioning, ignoring popScene');
-      return;
-    }
-
-    if (this.sceneStack.length === 0) {
-      console.warn('[SceneManager] No scene to pop');
-      return;
-    }
-
-    this.transitioning = true;
-
-    // Exit current scene
-    const currentScene = this.sceneStack.pop()!;
-    eventBus.emit('scene:exit', { name: currentScene.name });
-
-    if (currentScene.exit) {
-      await currentScene.exit();
-    }
-
-    // Resume previous scene
-    const previousScene = this.getCurrentScene();
-    if (previousScene?.resume) {
-      previousScene.resume();
-    }
-
-    this.transitioning = false;
-  }
-
-  /**
-   * Replace the current scene with a new one (no stack change).
-   * @param name - Scene name (must be registered)
-   * @param data - Optional data to pass to scene.enter()
-   */
-  async replaceScene(name: string, data?: any): Promise<void> {
-    if (this.transitioning) {
-      console.warn('[SceneManager] Already transitioning, ignoring replaceScene');
-      return;
-    }
-
+  push(name: string, data?: any): void {
     const scene = this.scenes.get(name);
     if (!scene) {
-      throw new Error(`[SceneManager] Scene "${name}" not registered`);
+      console.error(`[SceneManager] Scene "${name}" not found`);
+      return;
     }
 
-    this.transitioning = true;
-
-    // Exit current scene
-    const currentScene = this.getCurrentScene();
-    if (currentScene) {
-      eventBus.emit('scene:exit', { name: currentScene.name });
-      if (currentScene.exit) {
-        await currentScene.exit();
-      }
-      this.sceneStack.pop();
-    }
+    // Push new scene
+    this.sceneStack.push({ name, scene });
 
     // Enter new scene
-    this.sceneStack.push(scene);
-    eventBus.emit('scene:enter', { name, data });
+    scene.enter(data);
 
-    if (scene.enter) {
-      await scene.enter(data);
-    }
-
-    this.transitioning = false;
+    // Emit event
+    this.eventBus.emit('scene:push', { name, data });
   }
 
   /**
-   * Get the currently active scene (top of stack).
+   * Pop the current scene from the stack, returning to previous scene.
+   * Returns false if stack is empty or only has one scene.
+   */
+  pop(): boolean {
+    if (this.sceneStack.length <= 1) {
+      console.warn('[SceneManager] Cannot pop - stack has only one scene');
+      return false;
+    }
+
+    // Exit current scene
+    const current = this.sceneStack.pop()!;
+    current.scene.exit();
+
+    // Emit event
+    this.eventBus.emit('scene:pop', { name: current.name });
+
+    return true;
+  }
+
+  /**
+   * Get the currently active scene.
    */
   getCurrentScene(): Scene | null {
-    return this.sceneStack.length > 0
-      ? this.sceneStack[this.sceneStack.length - 1]
-      : null;
+    if (this.sceneStack.length === 0) return null;
+    return this.sceneStack[this.sceneStack.length - 1].scene;
   }
 
   /**
-   * Get the scene stack depth.
+   * Get the current scene name.
    */
-  getStackDepth(): number {
-    return this.sceneStack.length;
+  getCurrentSceneName(): string | null {
+    if (this.sceneStack.length === 0) return null;
+    return this.sceneStack[this.sceneStack.length - 1].name;
+  }
+
+  /**
+   * Start the scene manager with initial scene.
+   * Automatically starts the game loop.
+   */
+  start(initialScene: string, data?: any): void {
+    if (!this.canvas || !this.ctx) {
+      console.error('[SceneManager] Canvas not set. Call setCanvas() first.');
+      return;
+    }
+
+    // Switch to initial scene
+    this.switch(initialScene, data);
+
+    // Start game loop
+    this.gameLoop.start(
+      (dt) => this.updateAll(dt),
+      () => this.renderAll()
+    );
+  }
+
+  /**
+   * Stop the scene manager and game loop.
+   */
+  stop(): void {
+    // Exit all scenes
+    for (const entry of this.sceneStack) {
+      entry.scene.exit();
+    }
+
+    this.sceneStack = [];
+    this.transition = null;
+
+    // Stop game loop
+    this.gameLoop.stop();
+  }
+
+  /**
+   * Pause the scene manager (stops updates but continues rendering).
+   */
+  pause(): void {
+    this.gameLoop.pause();
+  }
+
+  /**
+   * Resume the scene manager.
+   */
+  resume(): void {
+    this.gameLoop.resume();
+  }
+
+  /* ── Internal Update/Render ───────────────────────────── */
+
+  private updateAll(dt: number): void {
+    // Update transition
+    if (this.transition) {
+      this.updateTransition(dt);
+      return;
+    }
+
+    // Update current scene only (top of stack)
+    const current = this.getCurrentScene();
+    if (current) {
+      current.update(dt);
+    }
+  }
+
+  private renderAll(): void {
+    if (!this.ctx) return;
+
+    // Render transition
+    if (this.transition) {
+      this.renderTransition(this.ctx);
+      return;
+    }
+
+    // Render all scenes in stack (bottom to top)
+    // This allows overlay scenes to render on top
+    for (const entry of this.sceneStack) {
+      entry.scene.render(this.ctx);
+    }
+  }
+
+  private performSwitch(name: string, scene: Scene, data?: any): void {
+    // Exit all current scenes
+    for (const entry of this.sceneStack) {
+      entry.scene.exit();
+      this.eventBus.emit('scene:exit', { name: entry.name });
+    }
+
+    // Clear stack
+    this.sceneStack = [];
+
+    // Push new scene
+    this.sceneStack.push({ name, scene });
+
+    // Enter new scene
+    scene.enter(data);
+
+    // Emit event
+    this.eventBus.emit('scene:enter', { name, data });
+  }
+
+  private updateTransition(dt: number): void {
+    if (!this.transition) return;
+
+    this.transition.elapsed += dt;
+
+    // Check if transition complete
+    if (this.transition.elapsed >= this.transition.duration) {
+      // Perform actual scene switch
+      const scene = this.scenes.get(this.transition.toScene)!;
+      this.performSwitch(this.transition.toScene, scene, this.transition.data);
+      this.transition = null;
+    }
+  }
+
+  private renderTransition(ctx: CanvasRenderingContext2D): void {
+    if (!this.transition || !this.canvas) return;
+
+    const progress = Math.min(1, this.transition.elapsed / this.transition.duration);
+
+    switch (this.transition.effect) {
+      case 'fade':
+        this.renderFadeTransition(ctx, progress);
+        break;
+      case 'slide':
+        this.renderSlideTransition(ctx, progress);
+        break;
+    }
+  }
+
+  private renderFadeTransition(ctx: CanvasRenderingContext2D, progress: number): void {
+    if (!this.canvas) return;
+
+    // Render fade to black
+    ctx.fillStyle = 'black';
+    ctx.globalAlpha = progress < 0.5 ? progress * 2 : (1 - progress) * 2;
+    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    ctx.globalAlpha = 1;
+
+    // At halfway point, switch scenes
+    if (progress >= 0.5 && this.transition) {
+      const toScene = this.scenes.get(this.transition.toScene);
+      if (toScene) {
+        toScene.render(ctx);
+      }
+    } else {
+      const current = this.getCurrentScene();
+      if (current) {
+        current.render(ctx);
+      }
+    }
+  }
+
+  private renderSlideTransition(ctx: CanvasRenderingContext2D, progress: number): void {
+    if (!this.canvas) return;
+
+    const width = this.canvas.width;
+    const offset = Math.floor(progress * width);
+
+    // Save context
+    ctx.save();
+
+    // Render old scene sliding out
+    ctx.translate(-offset, 0);
+    const current = this.getCurrentScene();
+    if (current) {
+      current.render(ctx);
+    }
+
+    // Render new scene sliding in
+    ctx.translate(width, 0);
+    const toScene = this.scenes.get(this.transition!.toScene);
+    if (toScene) {
+      toScene.render(ctx);
+    }
+
+    // Restore context
+    ctx.restore();
+  }
+
+  private getTransitionDuration(effect: TransitionEffect): number {
+    switch (effect) {
+      case 'fade':
+        return 0.5; // 500ms
+      case 'slide':
+        return 0.3; // 300ms
+      case 'none':
+        return 0;
+    }
+  }
+
+  /* ── Debug/Utility ────────────────────────────────────── */
+
+  /**
+   * Get all registered scene names.
+   */
+  getSceneNames(): string[] {
+    return Array.from(this.scenes.keys());
+  }
+
+  /**
+   * Get scene stack (debugging).
+   */
+  getSceneStack(): string[] {
+    return this.sceneStack.map((entry) => entry.name);
   }
 
   /**
    * Check if a scene is registered.
-   * @param name - Scene name
    */
   hasScene(name: string): boolean {
     return this.scenes.has(name);
   }
 
   /**
-   * Unregister a scene.
-   * @param name - Scene name
+   * Check if currently transitioning.
    */
-  unregisterScene(name: string): void {
-    this.scenes.delete(name);
-  }
-
-  /**
-   * Clear all scenes (useful for cleanup).
-   */
-  async clearAll(): Promise<void> {
-    // Exit all scenes in reverse order
-    while (this.sceneStack.length > 0) {
-      await this.popScene();
-    }
-    this.scenes.clear();
-  }
-
-  /**
-   * Update the current scene (call in game loop).
-   * @param dt - Delta time in seconds
-   */
-  update(dt: number): void {
-    if (this.transitioning) return;
-
-    const currentScene = this.getCurrentScene();
-    if (currentScene?.update) {
-      currentScene.update(dt);
-    }
-  }
-
-  /**
-   * Render the current scene (call in game loop).
-   * Optionally renders all scenes in stack (for overlay effects).
-   * @param ctx - Canvas rendering context
-   * @param renderAll - If true, render all scenes in stack (default: false)
-   */
-  render(ctx: CanvasRenderingContext2D, renderAll = false): void {
-    if (this.transitioning && this.transitionEffect) {
-      this.transitionEffect.render(ctx);
-      return;
-    }
-
-    if (renderAll) {
-      // Render all scenes from bottom to top (for overlays)
-      for (const scene of this.sceneStack) {
-        if (scene.render) {
-          scene.render(ctx);
-        }
-      }
-    } else {
-      // Render only current scene
-      const currentScene = this.getCurrentScene();
-      if (currentScene?.render) {
-        currentScene.render(ctx);
-      }
-    }
-  }
-
-  /* ── Transition Effects ────────────────────────────── */
-
-  /**
-   * Set a transition effect for scene changes.
-   * @param effect - Transition effect implementation
-   */
-  setTransitionEffect(effect: TransitionEffect | null): void {
-    this.transitionEffect = effect;
-  }
-
-  /**
-   * Create a fade transition.
-   * @param duration - Fade duration in milliseconds
-   * @param color - Fade color (default: black)
-   */
-  createFadeTransition(duration = 500, color = '#000000'): TransitionEffect {
-    return new FadeTransition(duration, color);
+  isTransitioning(): boolean {
+    return this.transition !== null;
   }
 }
-
-/* ── Transition Effects ────────────────────────────── */
-
-export interface TransitionEffect {
-  /** Render the transition effect */
-  render(ctx: CanvasRenderingContext2D): void;
-  /** Check if transition is complete */
-  isComplete(): boolean;
-  /** Reset transition state */
-  reset(): void;
-}
-
-class FadeTransition implements TransitionEffect {
-  private startTime = 0;
-  private complete = false;
-
-  constructor(
-    private duration: number,
-    private color: string,
-  ) {
-    this.reset();
-  }
-
-  render(ctx: CanvasRenderingContext2D): void {
-    if (this.complete) return;
-
-    const elapsed = performance.now() - this.startTime;
-    const progress = Math.min(elapsed / this.duration, 1);
-
-    // Fade out (0 -> 1) then fade in (1 -> 0)
-    const alpha = progress < 0.5
-      ? progress * 2      // Fade out: 0 -> 1
-      : (1 - progress) * 2; // Fade in: 1 -> 0
-
-    ctx.fillStyle = this.color;
-    ctx.globalAlpha = alpha;
-    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-    ctx.globalAlpha = 1;
-
-    if (progress >= 1) {
-      this.complete = true;
-    }
-  }
-
-  isComplete(): boolean {
-    return this.complete;
-  }
-
-  reset(): void {
-    this.startTime = performance.now();
-    this.complete = false;
-  }
-}
-
-/* ── Global Singleton ──────────────────────────────── */
-
-/**
- * Global scene manager instance.
- * Manages all game scenes with transitions and lifecycle hooks.
- */
-export const sceneManager = new SceneManager();
-
-// Export class for testing/custom instances
-export { SceneManager };

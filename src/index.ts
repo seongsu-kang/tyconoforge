@@ -119,5 +119,5 @@ export type { AssetManifest, AssetType, LoadProgress } from './engine/asset-load
 export { InputManager } from './engine/input-manager';
 export type { InputBindings, MouseButton } from './engine/input-manager';
 
-export { SceneManager, sceneManager } from './engine/scene-manager';
+export { SceneManager } from './engine/scene-manager';
 export type { Scene, TransitionEffect } from './engine/scene-manager';
