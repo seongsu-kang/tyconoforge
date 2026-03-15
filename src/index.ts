@@ -95,6 +95,18 @@ export type { Blueprint, BlueprintPixel } from './standalone';
 
 // ── Engine Modules ──────────────────────────────────────
 
+export { Camera } from './engine/camera';
+export type { CameraConfig } from './engine/camera';
+
+export { TileMap } from './engine/tilemap';
+export type { TileMapConfig, TileLayer, TileSet } from './engine/tilemap';
+
+export { Sprite } from './engine/sprite';
+export type { SpriteSheetConfig, AnimationDef } from './engine/sprite';
+
+export { Movement } from './engine/movement';
+export type { MovementConfig, TileMapLike } from './engine/movement';
+
 export { GameLoop } from './engine/game-loop';
 export type { GameLoopConfig } from './engine/game-loop';
 
@@ -104,8 +116,8 @@ export type { EventHandler } from './engine/event-bus';
 export { AssetLoader } from './engine/asset-loader';
 export type { AssetManifest, AssetType, LoadProgress } from './engine/asset-loader';
 
-export { InputManager, inputManager } from './engine/input-manager';
-export type { KeyBinding } from './engine/input-manager';
+export { InputManager } from './engine/input-manager';
+export type { InputBindings, MouseButton } from './engine/input-manager';
 
 export { SceneManager, sceneManager } from './engine/scene-manager';
 export type { Scene, TransitionEffect } from './engine/scene-manager';
