@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TyconoForge Engine Demo — Phase 1</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: #1a1a1a;
+      color: #fff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px;
+      min-height: 100vh;
+    }
+
+    h1 {
+      margin-bottom: 10px;
+      font-size: 24px;
+      font-weight: 600;
+    }
+
+    .info {
+      margin-bottom: 20px;
+      color: #888;
+      font-size: 14px;
+    }
+
+    #gameContainer {
+      position: relative;
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+      border: 2px solid #333;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    #gameCanvas {
+      display: block;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+    }
+
+    #stats {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      background: rgba(0, 0, 0, 0.7);
+      padding: 8px 12px;
+      border-radius: 4px;
+      font-family: 'Courier New', monospace;
+      font-size: 12px;
+      color: #0f0;
+      pointer-events: none;
+    }
+
+    #controls {
+      margin-top: 20px;
+      text-align: center;
+      max-width: 640px;
+    }
+
+    #controls h3 {
+      font-size: 16px;
+      margin-bottom: 10px;
+    }
+
+    #controls p {
+      color: #aaa;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+
+    .key {
+      display: inline-block;
+      background: #333;
+      border: 1px solid #555;
+      border-radius: 4px;
+      padding: 2px 8px;
+      margin: 0 2px;
+      font-family: 'Courier New', monospace;
+      font-weight: bold;
+      color: #fff;
+    }
+
+    #error {
+      display: none;
+      background: #ff4444;
+      color: #fff;
+      padding: 15px;
+      border-radius: 8px;
+      margin-top: 20px;
+      max-width: 640px;
+    }
+
+    #error.show {
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <h1>🎮 TyconoForge Engine Demo — Phase 1</h1>
+  <div class="info">Camera, TileMap, Sprite, Movement modules</div>
+
+  <div id="gameContainer">
+    <canvas id="gameCanvas" width="640" height="480"></canvas>
+    <div id="stats">
+      FPS: 0<br>
+      Position: (0, 0)<br>
+      Direction: down
+    </div>
+  </div>
+
+  <div id="controls">
+    <h3>Controls</h3>
+    <p>
+      <span class="key">W</span>
+      <span class="key">A</span>
+      <span class="key">S</span>
+      <span class="key">D</span>
+      — Move player (grid-based with collision)<br>
+      Camera follows player with smooth interpolation
+    </p>
+  </div>
+
+  <div id="error"></div>
+
+  <script src="../dist/tyconoforge.js"></script>
+  <script>
+    (async function() {
+      try {
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const statsEl = document.getElementById('stats');
+
+        // ── Generate Tileset ────────────────────────────────────
+        function generateTileset() {
+          const tilesetCanvas = document.createElement('canvas');
+          tilesetCanvas.width = 96;  // 3 columns x 32px
+          tilesetCanvas.height = 64; // 2 rows x 32px
+          const ctx = tilesetCanvas.getContext('2d');
+
+          // Tile 0 (GID 1): Grass (green)
+          ctx.fillStyle = '#4a7c4e';
+          ctx.fillRect(0, 0, 32, 32);
+          ctx.fillStyle = '#5a8c5e';
+          ctx.fillRect(4, 4, 8, 8);
+          ctx.fillRect(20, 16, 6, 6);
+
+          // Tile 1 (GID 2): Path (brown)
+          ctx.fillStyle = '#8b6f47';
+          ctx.fillRect(32, 0, 32, 32);
+          ctx.fillStyle = '#7a5f37';
+          ctx.fillRect(36, 6, 10, 10);
+          ctx.fillRect(50, 18, 8, 8);
+
+          // Tile 2 (GID 3): Water (blue) - solid
+          ctx.fillStyle = '#3b7dd6';
+          ctx.fillRect(64, 0, 32, 32);
+          ctx.fillStyle = '#5a9df7';
+          ctx.fillRect(68, 4, 12, 12);
+          ctx.fillRect(76, 20, 8, 8);
+
+          // Tile 3 (GID 4): Tree (dark green) - solid decoration
+          ctx.fillStyle = '#2d5016';
+          ctx.fillRect(0, 32, 32, 32);
+          ctx.fillStyle = '#3a6b1f';
+          ctx.fillRect(8, 8, 16, 16);
+
+          // Tile 4 (GID 5): Rock (gray) - solid decoration
+          ctx.fillStyle = '#6b6b6b';
+          ctx.fillRect(32, 32, 32, 32);
+          ctx.fillStyle = '#8b8b8b';
+          ctx.fillRect(36, 36, 20, 20);
+
+          // Tile 5 (GID 6): Flower (yellow/red)
+          ctx.fillStyle = '#e94560';
+          ctx.fillRect(64, 32, 32, 32);
+          ctx.fillStyle = '#ffd700';
+          ctx.fillRect(72, 40, 8, 8);
+
+          const img = new Image();
+          img.src = tilesetCanvas.toDataURL();
+          return new Promise(resolve => {
+            img.onload = () => resolve(img);
+          });
+        }
+
+        // ── Generate Player Sprite ──────────────────────────────
+        function generatePlayerSprite() {
+          const spriteCanvas = document.createElement('canvas');
+          spriteCanvas.width = 128; // 4 frames x 32px
+          spriteCanvas.height = 128; // 4 directions x 32px
+          const ctx = spriteCanvas.getContext('2d');
+
+          // Simple character sprite (4 directions x 4 frames)
+          const colors = {
+            skin: '#ffdbac',
+            hair: '#4a3728',
+            shirt: '#3b5998',
+            pants: '#2c3e50',
+            eyes: '#000'
+          };
+
+          function drawCharacter(x, y, frame, direction) {
+            // Scale everything by 2 for 32x32 tiles
+            const scale = 2;
+
+            // Body
+            ctx.fillStyle = colors.shirt;
+            ctx.fillRect(x + 10, y + 12, 12, 10);
+
+            // Head
+            ctx.fillStyle = colors.skin;
+            ctx.fillRect(x + 10, y + 6, 12, 8);
+
+            // Hair
+            ctx.fillStyle = colors.hair;
+            ctx.fillRect(x + 10, y + 4, 12, 4);
+
+            // Eyes
+            ctx.fillStyle = colors.eyes;
+            if (direction === 'down') {
+              ctx.fillRect(x + 12, y + 8, 2, 2);
+              ctx.fillRect(x + 18, y + 8, 2, 2);
+            } else if (direction === 'up') {
+              ctx.fillRect(x + 12, y + 6, 2, 2);
+              ctx.fillRect(x + 18, y + 6, 2, 2);
+            } else if (direction === 'left') {
+              ctx.fillRect(x + 12, y + 8, 2, 2);
+            } else if (direction === 'right') {
+              ctx.fillRect(x + 18, y + 8, 2, 2);
+            }
+
+            // Legs (animated based on frame)
+            ctx.fillStyle = colors.pants;
+            const legOffset = frame % 2 === 0 ? 0 : 2;
+            ctx.fillRect(x + 10 + (frame % 2 ? -1 : 0), y + 22, 4, 8);
+            ctx.fillRect(x + 18 + (frame % 2 ? 1 : 0), y + 22, 4, 8);
+          }
+
+          // Draw all frames
+          const directions = ['down', 'left', 'right', 'up'];
+          directions.forEach((dir, dirIdx) => {
+            for (let frame = 0; frame < 4; frame++) {
+              drawCharacter(frame * 32, dirIdx * 32, frame, dir);
+            }
+          });
+
+          const img = new Image();
+          img.src = spriteCanvas.toDataURL();
+          return new Promise(resolve => {
+            img.onload = () => resolve(img);
+          });
+        }
+
+        // ── Load Assets ─────────────────────────────────────────
+        const [tilesetImg, playerSpriteImg, mapData] = await Promise.all([
+          generateTileset(),
+          generatePlayerSprite(),
+          fetch('./assets/map.json').then(r => r.json())
+        ]);
+
+        // ── Initialize Engine Modules ───────────────────────────
+        const { TileMap, Camera, Sprite, Movement } = window.TyconoForge;
+
+        // Create tilemap
+        const tilemap = await TileMap.fromTiledJSON(mapData);
+        const worldSize = tilemap.getWorldSize();
+
+        // Create camera
+        const camera = new Camera({
+          viewportWidth: canvas.width,
+          viewportHeight: canvas.height,
+          worldWidth: worldSize.width,
+          worldHeight: worldSize.height,
+          followLerp: 0.1
+        });
+
+        // Create player sprite
+        const playerSprite = new Sprite({
+          image: playerSpriteImg,
+          frameWidth: 32,
+          frameHeight: 32,
+          animations: {
+            idle_down: { frames: [0], fps: 1, loop: true },
+            idle_left: { frames: [4], fps: 1, loop: true },
+            idle_right: { frames: [8], fps: 1, loop: true },
+            idle_up: { frames: [12], fps: 1, loop: true },
+            walk_down: { frames: [0, 1, 2, 3], fps: 8, loop: true },
+            walk_left: { frames: [4, 5, 6, 7], fps: 8, loop: true },
+            walk_right: { frames: [8, 9, 10, 11], fps: 8, loop: true },
+            walk_up: { frames: [12, 13, 14, 15], fps: 8, loop: true }
+          },
+          defaultAnimation: 'idle_down'
+        });
+
+        // Create movement controller
+        const movement = new Movement({
+          tileWidth: 32,
+          tileHeight: 32,
+          speed: 4, // tiles per second
+          collisionMap: tilemap
+        });
+
+        // Set initial player position (center of map)
+        movement.setTilePosition(10, 7);
+
+        // ── Input Handling ──────────────────────────────────────
+        const keys = {};
+        window.addEventListener('keydown', e => {
+          keys[e.key.toLowerCase()] = true;
+        });
+        window.addEventListener('keyup', e => {
+          keys[e.key.toLowerCase()] = false;
+        });
+
+        // ── Game Loop ───────────────────────────────────────────
+        let lastTime = performance.now();
+        let frameCount = 0;
+        let fps = 0;
+        let fpsTime = 0;
+
+        function gameLoop(currentTime) {
+          const dt = Math.min((currentTime - lastTime) / 1000, 0.1); // delta in seconds
+          lastTime = currentTime;
+
+          // Update FPS
+          frameCount++;
+          fpsTime += dt;
+          if (fpsTime >= 1) {
+            fps = Math.round(frameCount / fpsTime);
+            frameCount = 0;
+            fpsTime = 0;
+          }
+
+          // ── Update ────────────────────────────────────────────
+
+          // Handle input
+          const playerPos = movement.getTilePosition();
+          const isMoving = movement.isMoving();
+
+          if (!isMoving) {
+            if (keys['w'] || keys['arrowup']) {
+              movement.moveDirection('up').catch(() => {});
+            } else if (keys['s'] || keys['arrowdown']) {
+              movement.moveDirection('down').catch(() => {});
+            } else if (keys['a'] || keys['arrowleft']) {
+              movement.moveDirection('left').catch(() => {});
+            } else if (keys['d'] || keys['arrowright']) {
+              movement.moveDirection('right').catch(() => {});
+            }
+          }
+
+          // Update movement
+          movement.update(dt);
+
+          // Update sprite
+          const direction = movement.getDirection();
+          const animName = isMoving ? `walk_${direction}` : `idle_${direction}`;
+          if (playerSprite.getCurrentAnimation() !== animName) {
+            playerSprite.play(animName);
+          }
+          playerSprite.update(dt);
+
+          // Update camera to follow player
+          const playerPixelPos = movement.getPosition();
+          camera.follow({
+            x: playerPixelPos.x + 16,
+            y: playerPixelPos.y + 16
+          });
+          camera.update(dt);
+
+          // ── Render ────────────────────────────────────────────
+          ctx.fillStyle = '#000';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+          // Render tilemap
+          tilemap.render(ctx, camera);
+
+          // Render player
+          const screenPos = camera.worldToScreen(playerPixelPos.x, playerPixelPos.y);
+          playerSprite.render(ctx, screenPos.x, screenPos.y);
+
+          // Update stats
+          statsEl.innerHTML = `
+FPS: ${fps}<br>
+Position: (${playerPos.x}, ${playerPos.y})<br>
+Direction: ${direction}
+          `.trim();
+
+          requestAnimationFrame(gameLoop);
+        }
+
+        // Start game loop
+        requestAnimationFrame(gameLoop);
+
+      } catch (error) {
+        console.error('Demo error:', error);
+        const errorEl = document.getElementById('error');
+        errorEl.className = 'show';
+        errorEl.innerHTML = `
+          <strong>Error:</strong> ${error.message}<br>
+          <small>${error.stack}</small>
+        `;
+      }
+    })();
+  </script>
+</body>
+</html>
