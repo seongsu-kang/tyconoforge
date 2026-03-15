@@ -8,33 +8,55 @@
    - Frame skipping for performance
    ========================================================= */
 
-export interface SpriteSheetConfig {
+export interface SpriteConfig {
+  /** Sprite sheet image */
   image: HTMLImageElement;
+  /** Frame width in pixels */
   frameWidth: number;
+  /** Frame height in pixels */
   frameHeight: number;
-  animations: Record<string, AnimationDef>;
+  /** Animations definition */
+  animations: Record<string, Animation>;
+  /** Default animation name */
   defaultAnimation?: string;
 }
 
-export interface AnimationDef {
-  frames: number[]; // frame indices
-  fps: number;
+export interface Animation {
+  /** Frame indices in sprite sheet (row-major) */
+  frames: number[];
+  /** Frame duration in milliseconds */
+  frameDuration: number;
+  /** Loop animation? */
   loop?: boolean;
+  /** Direction support (for 4-directional sprites) */
+  directional?: boolean;
+  /** Frame row offset per direction (up, left, down, right) */
+  directionRows?: [number, number, number, number];
+  /** @deprecated Use frameDuration instead */
+  fps?: number;
+  /** Legacy callback */
   onComplete?: () => void;
+  /** Legacy callback */
   onFrame?: (frame: number) => void;
 }
 
-export type Direction = 'up' | 'down' | 'left' | 'right' | 'up-left' | 'up-right' | 'down-left' | 'down-right';
+export type Direction = 'up' | 'down' | 'left' | 'right';
+
+/** @deprecated Use SpriteConfig instead */
+export type SpriteSheetConfig = SpriteConfig;
+/** @deprecated Use Animation instead */
+export type AnimationDef = Animation;
 
 export class Sprite {
   private image: HTMLImageElement;
   private frameWidth: number;
   private frameHeight: number;
-  private animations: Map<string, AnimationDef>;
+  private animations: Map<string, Animation>;
   private currentAnimation: string | null = null;
   private currentFrame: number = 0;
   private frameTime: number = 0;
   private playing: boolean = false;
+  private paused: boolean = false;
   private direction: Direction = 'down';
 
   // Animation state
@@ -56,7 +78,7 @@ export class Sprite {
   private offsetX: number = 0;
   private offsetY: number = 0;
 
-  constructor(config: SpriteSheetConfig) {
+  constructor(config: SpriteConfig) {
     this.image = config.image;
     this.frameWidth = config.frameWidth;
     this.frameHeight = config.frameHeight;
@@ -66,6 +88,10 @@ export class Sprite {
 
     this.animations = new Map();
     for (const [name, anim] of Object.entries(config.animations)) {
+      // Convert legacy fps to frameDuration if needed
+      if (anim.fps && !anim.frameDuration) {
+        anim.frameDuration = 1000 / anim.fps;
+      }
       this.animations.set(name, anim);
     }
 
@@ -103,20 +129,23 @@ export class Sprite {
    */
   stop(): void {
     this.playing = false;
+    this.paused = false;
+    this.animationFrameIndex = 0;
+    this.animationTime = 0;
   }
 
   /**
    * Pause current animation
    */
   pause(): void {
-    this.playing = false;
+    this.paused = true;
   }
 
   /**
-   * Resume current animation
+   * Resume paused animation
    */
   resume(): void {
-    this.playing = true;
+    this.paused = false;
   }
 
   /**
@@ -129,19 +158,20 @@ export class Sprite {
   }
 
   /**
-   * Update animation state
+   * Update animation (call in game loop)
    */
-  update(dt: number): void {
-    if (!this.playing || !this.currentAnimation) return;
+  update(deltaTime: number): void {
+    if (!this.playing || this.paused || !this.currentAnimation) return;
 
     const anim = this.animations.get(this.currentAnimation);
     if (!anim || anim.frames.length === 0) return;
 
-    const frameDuration = 1000 / anim.fps; // ms per frame
-    this.animationTime += dt * 1000; // dt is in seconds
+    // Convert deltaTime (seconds) to milliseconds
+    const dt = deltaTime * 1000;
+    this.animationTime += dt;
 
-    while (this.animationTime >= frameDuration) {
-      this.animationTime -= frameDuration;
+    while (this.animationTime >= anim.frameDuration) {
+      this.animationTime -= anim.frameDuration;
       this.animationFrameIndex++;
 
       // Check if animation completed
@@ -179,18 +209,19 @@ export class Sprite {
   }
 
   /**
-   * Render sprite at given position
+   * Render current frame
    */
-  render(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  render(ctx: CanvasRenderingContext2D, x: number, y: number, scale?: number): void {
     if (!this.image.complete) return;
 
+    const effectiveScale = scale ?? this.scale;
     const sourceX = (this.currentFrame % this.columns) * this.frameWidth;
     const sourceY = Math.floor(this.currentFrame / this.columns) * this.frameHeight;
 
     const destX = x + this.offsetX;
     const destY = y + this.offsetY;
-    const destWidth = this.frameWidth * this.scale;
-    const destHeight = this.frameHeight * this.scale;
+    const destWidth = this.frameWidth * effectiveScale;
+    const destHeight = this.frameHeight * effectiveScale;
 
     ctx.save();
 
@@ -257,12 +288,24 @@ export class Sprite {
   /**
    * Set sprite direction (for directional animations)
    */
-  setDirection(dir: Direction): void {
-    this.direction = dir;
+  setDirection(direction: Direction): void {
+    this.direction = direction;
 
-    // Auto-switch to directional animation if available
+    // If current animation supports directionRows, update frame offset
     if (this.currentAnimation) {
-      const dirAnim = `${this.currentAnimation}_${dir}`;
+      const anim = this.animations.get(this.currentAnimation);
+      if (anim?.directional && anim.directionRows) {
+        // Map direction to row offset
+        const directionIndex = ['up', 'left', 'down', 'right'].indexOf(direction);
+        if (directionIndex !== -1) {
+          const rowOffset = anim.directionRows[directionIndex];
+          this.currentFrame = anim.frames[this.animationFrameIndex] + rowOffset * this.columns;
+        }
+        return;
+      }
+
+      // Legacy: Auto-switch to directional animation if available
+      const dirAnim = `${this.currentAnimation}_${direction}`;
       if (this.animations.has(dirAnim)) {
         this.play(dirAnim, false);
       }
@@ -294,7 +337,18 @@ export class Sprite {
    * Check if animation is playing
    */
   isPlaying(): boolean {
-    return this.playing;
+    return this.playing && !this.paused;
+  }
+
+  /**
+   * Check if animation has finished (for non-looping)
+   */
+  isFinished(): boolean {
+    if (!this.currentAnimation) return true;
+    const anim = this.animations.get(this.currentAnimation);
+    if (!anim) return true;
+    if (anim.loop) return false;
+    return this.animationFrameIndex >= anim.frames.length - 1 && !this.playing;
   }
 
   /**
@@ -410,7 +464,7 @@ export class Sprite {
    * Clone sprite (shares same image but independent animation state)
    */
   clone(): Sprite {
-    const animations: Record<string, AnimationDef> = {};
+    const animations: Record<string, Animation> = {};
     this.animations.forEach((anim, name) => {
       animations[name] = { ...anim };
     });
@@ -424,14 +478,23 @@ export class Sprite {
   }
 
   /**
+   * Destroy and cleanup
+   */
+  destroy(): void {
+    this.stop();
+    this.animations.clear();
+    this.currentAnimation = null;
+  }
+
+  /**
    * Create simple walking animation helper (4-directional)
    */
   static createWalkingAnimations(
     image: HTMLImageElement,
     frameWidth: number,
     frameHeight: number,
-    fps: number = 8,
-  ): SpriteSheetConfig {
+    frameDuration: number = 125,
+  ): SpriteConfig {
     // Assumes sprite sheet layout:
     // Row 0: walk_down
     // Row 1: walk_left
@@ -445,14 +508,14 @@ export class Sprite {
       frameWidth,
       frameHeight,
       animations: {
-        idle_down: { frames: [0], fps: 1, loop: true },
-        idle_left: { frames: [columns], fps: 1, loop: true },
-        idle_right: { frames: [columns * 2], fps: 1, loop: true },
-        idle_up: { frames: [columns * 3], fps: 1, loop: true },
-        walk_down: { frames: Array.from({ length: columns }, (_, i) => i), fps, loop: true },
-        walk_left: { frames: Array.from({ length: columns }, (_, i) => columns + i), fps, loop: true },
-        walk_right: { frames: Array.from({ length: columns }, (_, i) => columns * 2 + i), fps, loop: true },
-        walk_up: { frames: Array.from({ length: columns }, (_, i) => columns * 3 + i), fps, loop: true },
+        idle_down: { frames: [0], frameDuration: 1000, loop: true },
+        idle_left: { frames: [columns], frameDuration: 1000, loop: true },
+        idle_right: { frames: [columns * 2], frameDuration: 1000, loop: true },
+        idle_up: { frames: [columns * 3], frameDuration: 1000, loop: true },
+        walk_down: { frames: Array.from({ length: columns }, (_, i) => i), frameDuration, loop: true },
+        walk_left: { frames: Array.from({ length: columns }, (_, i) => columns + i), frameDuration, loop: true },
+        walk_right: { frames: Array.from({ length: columns }, (_, i) => columns * 2 + i), frameDuration, loop: true },
+        walk_up: { frames: Array.from({ length: columns }, (_, i) => columns * 3 + i), frameDuration, loop: true },
       },
       defaultAnimation: 'idle_down',
     };

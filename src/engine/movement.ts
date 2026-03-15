@@ -9,22 +9,31 @@
    - Input buffering during movement
    ========================================================= */
 
-import { EventBus } from './event-bus';
+import type { TileMap } from './tilemap';
 
 export type Direction = 'up' | 'down' | 'left' | 'right';
 
 export interface MovementConfig {
-  tileSize: number; // Size of each tile in pixels
-  speed: number; // Movement speed in pixels per second
+  /** Grid tile size in pixels */
+  tileSize: number;
+  /** Movement speed in pixels per second */
+  speed: number;
+  /** Collision tilemap */
+  tilemap?: TileMap;
+  /** Smooth interpolation */
+  interpolate?: boolean;
+  /** Enable diagonal movement */
+  allowDiagonal?: boolean;
 }
 
-/**
- * Minimal TileMap interface needed for collision detection.
- * Movement doesn't need to know about rendering or full tilemap details.
- */
-export interface TileMapLike {
-  isTileWalkable(x: number, y: number): boolean;
-  worldToTile(x: number, y: number): { tx: number; ty: number };
+export interface Position {
+  x: number; // Pixel x
+  y: number; // Pixel y
+}
+
+export interface TilePosition {
+  tileX: number; // Tile x
+  tileY: number; // Tile y
 }
 
 /* ── Movement Implementation ──────────────────────────── */
@@ -32,6 +41,10 @@ export interface TileMapLike {
 export class Movement {
   private tileSize: number;
   private speed: number;
+  private tilemap?: TileMap;
+  private interpolate: boolean;
+  private allowDiagonal: boolean;
+  private collisionEnabled: boolean = true;
 
   // Position in pixels (world coordinates)
   private x: number = 0;
@@ -43,7 +56,7 @@ export class Movement {
 
   // Movement state
   private moving = false;
-  private direction: Direction = 'down';
+  private direction: Direction | null = null;
 
   // Input queue (buffer next move during current movement)
   private queuedMove: Direction | null = null;
@@ -51,152 +64,120 @@ export class Movement {
   constructor(config: MovementConfig) {
     this.tileSize = config.tileSize;
     this.speed = config.speed;
+    this.tilemap = config.tilemap;
+    this.interpolate = config.interpolate ?? true;
+    this.allowDiagonal = config.allowDiagonal ?? false;
   }
 
   /**
-   * Get current position in pixels.
+   * Get current pixel position
    */
-  get position(): { x: number; y: number } {
+  getPosition(): Position {
     return { x: this.x, y: this.y };
   }
 
   /**
-   * Get current movement state.
+   * Get current tile position
    */
-  get isMoving(): boolean {
-    return this.moving;
-  }
-
-  /**
-   * Get current facing direction.
-   */
-  getDirection(): Direction {
-    return this.direction;
-  }
-
-  /**
-   * Set facing direction without moving.
-   */
-  setDirection(dir: Direction): void {
-    this.direction = dir;
-  }
-
-  /**
-   * Set position directly (in pixels).
-   * Snaps to grid if position is not grid-aligned.
-   */
-  setPosition(x: number, y: number, snapToGrid = true): void {
-    if (snapToGrid) {
-      this.x = Math.round(x / this.tileSize) * this.tileSize;
-      this.y = Math.round(y / this.tileSize) * this.tileSize;
-    } else {
-      this.x = x;
-      this.y = y;
-    }
-    this.targetX = this.x;
-    this.targetY = this.y;
-    this.moving = false;
-  }
-
-  /**
-   * Set position by tile coordinates.
-   */
-  setTilePosition(tx: number, ty: number): void {
-    this.x = tx * this.tileSize;
-    this.y = ty * this.tileSize;
-    this.targetX = this.x;
-    this.targetY = this.y;
-    this.moving = false;
-  }
-
-  /**
-   * Get current tile coordinates.
-   */
-  getCurrentTile(): { tx: number; ty: number } {
+  getTilePosition(): TilePosition {
     return {
-      tx: Math.round(this.x / this.tileSize),
-      ty: Math.round(this.y / this.tileSize),
+      tileX: Math.round(this.x / this.tileSize),
+      tileY: Math.round(this.y / this.tileSize),
     };
   }
 
   /**
-   * Get interpolated position (smooth movement between tiles).
+   * Check if currently moving
    */
-  getInterpolatedPosition(): { x: number; y: number } {
-    return { x: this.x, y: this.y };
+  isMoving(): boolean {
+    return this.moving;
   }
 
   /**
-   * Move to a specific tile position.
-   * Returns false if tile is not walkable or already moving.
+   * Get current movement direction
    */
-  moveTo(
-    tx: number,
-    ty: number,
-    tilemap: TileMapLike,
-    eventBus: EventBus
-  ): boolean {
+  getDirection(): Direction | null {
+    return this.direction;
+  }
+
+  /**
+   * Set position (in pixels)
+   */
+  setPosition(x: number, y: number): void {
+    this.x = x;
+    this.y = y;
+    this.targetX = this.x;
+    this.targetY = this.y;
+    this.moving = false;
+  }
+
+  /**
+   * Set tile position
+   */
+  setTilePosition(tileX: number, tileY: number): void {
+    this.x = tileX * this.tileSize;
+    this.y = tileY * this.tileSize;
+    this.targetX = this.x;
+    this.targetY = this.y;
+    this.moving = false;
+  }
+
+  /** @deprecated Use getTilePosition() instead */
+  getCurrentTile(): { tx: number; ty: number } {
+    const pos = this.getTilePosition();
+    return { tx: pos.tileX, ty: pos.tileY };
+  }
+
+  /**
+   * Move in direction
+   */
+  move(direction: Direction): boolean {
     // Can't move if already moving
     if (this.moving) {
       return false;
     }
 
+    const current = this.getTilePosition();
+    let targetTileX = current.tileX;
+    let targetTileY = current.tileY;
+
+    switch (direction) {
+      case 'up':
+        targetTileY -= 1;
+        break;
+      case 'down':
+        targetTileY += 1;
+        break;
+      case 'left':
+        targetTileX -= 1;
+        break;
+      case 'right':
+        targetTileX += 1;
+        break;
+    }
+
     // Check if target tile is walkable
-    if (!tilemap.isTileWalkable(tx, ty)) {
+    if (!this.canMoveTo(targetTileX, targetTileY)) {
       return false;
     }
 
     // Start movement
-    this.targetX = tx * this.tileSize;
-    this.targetY = ty * this.tileSize;
+    this.targetX = targetTileX * this.tileSize;
+    this.targetY = targetTileY * this.tileSize;
     this.moving = true;
-
-    // Update direction based on movement
-    const currentTile = this.getCurrentTile();
-    if (tx < currentTile.tx) this.direction = 'left';
-    else if (tx > currentTile.tx) this.direction = 'right';
-    else if (ty < currentTile.ty) this.direction = 'up';
-    else if (ty > currentTile.ty) this.direction = 'down';
-
-    // Emit movement start event
-    eventBus.emit('movement:start', {
-      from: currentTile,
-      to: { tx, ty },
-      direction: this.direction,
-    });
+    this.direction = direction;
 
     return true;
   }
 
   /**
-   * Move one tile in a direction.
-   * Returns false if tile is not walkable or already moving.
+   * Check if can move to tile position
    */
-  moveDirection(
-    direction: Direction,
-    tilemap: TileMapLike,
-    eventBus: EventBus
-  ): boolean {
-    const current = this.getCurrentTile();
-    let targetTx = current.tx;
-    let targetTy = current.ty;
+  canMoveTo(tileX: number, tileY: number): boolean {
+    if (!this.collisionEnabled) return true;
+    if (!this.tilemap) return true;
 
-    switch (direction) {
-      case 'up':
-        targetTy -= 1;
-        break;
-      case 'down':
-        targetTy += 1;
-        break;
-      case 'left':
-        targetTx -= 1;
-        break;
-      case 'right':
-        targetTx += 1;
-        break;
-    }
-
-    return this.moveTo(targetTx, targetTy, tilemap, eventBus);
+    return !this.tilemap.isCollidable(tileX, tileY);
   }
 
   /**
@@ -215,18 +196,25 @@ export class Movement {
   }
 
   /**
-   * Update movement interpolation.
-   * Call once per frame with delta time in seconds.
+   * Update movement (call in game loop)
    */
-  update(deltaTime: number, tilemap?: TileMapLike, eventBus?: EventBus): void {
+  update(deltaTime: number): void {
     if (!this.moving) {
       // Check queued move
-      if (this.queuedMove && tilemap && eventBus) {
-        const success = this.moveDirection(this.queuedMove, tilemap, eventBus);
+      if (this.queuedMove) {
+        const success = this.move(this.queuedMove);
         if (success) {
           this.queuedMove = null;
         }
       }
+      return;
+    }
+
+    if (!this.interpolate) {
+      // Instant movement (no interpolation)
+      this.x = this.targetX;
+      this.y = this.targetY;
+      this.moving = false;
       return;
     }
 
@@ -245,18 +233,9 @@ export class Movement {
       this.y = this.targetY;
       this.moving = false;
 
-      // Emit movement end event
-      if (eventBus) {
-        const tile = this.getCurrentTile();
-        eventBus.emit('movement:end', {
-          tile,
-          position: { x: this.x, y: this.y },
-        });
-      }
-
       // Process queued move
-      if (this.queuedMove && tilemap && eventBus) {
-        const success = this.moveDirection(this.queuedMove, tilemap, eventBus);
+      if (this.queuedMove) {
+        const success = this.move(this.queuedMove);
         if (success) {
           this.queuedMove = null;
         }
@@ -272,27 +251,20 @@ export class Movement {
   }
 
   /**
-   * Stop current movement immediately and snap to current tile.
+   * Stop current movement
    */
-  stop(eventBus?: EventBus): void {
+  stop(): void {
     if (!this.moving) return;
 
     // Snap to nearest tile
-    const tile = this.getCurrentTile();
-    this.x = tile.tx * this.tileSize;
-    this.y = tile.ty * this.tileSize;
+    const tile = this.getTilePosition();
+    this.x = tile.tileX * this.tileSize;
+    this.y = tile.tileY * this.tileSize;
     this.targetX = this.x;
     this.targetY = this.y;
     this.moving = false;
     this.queuedMove = null;
-
-    // Emit stop event
-    if (eventBus) {
-      eventBus.emit('movement:stop', {
-        tile,
-        position: { x: this.x, y: this.y },
-      });
-    }
+    this.direction = null;
   }
 
   /**
@@ -335,6 +307,8 @@ export class Movement {
         return { x: -1, y: 0 };
       case 'right':
         return { x: 1, y: 0 };
+      default:
+        return { x: 0, y: 0 };
     }
   }
 
@@ -342,8 +316,8 @@ export class Movement {
    * Check if a specific tile is reachable from current position.
    * Uses simple Manhattan distance check (doesn't do pathfinding).
    */
-  canReach(tx: number, ty: number, tilemap: TileMapLike): boolean {
-    if (!tilemap.isTileWalkable(tx, ty)) {
+  canReach(tx: number, ty: number, tilemap: TileMap): boolean {
+    if (tilemap.isCollidable(tx, ty)) {
       return false;
     }
 
@@ -378,5 +352,28 @@ export class Movement {
       case 'right':
         return { x: 1, y: 0 };
     }
+  }
+
+  /**
+   * Set movement speed
+   */
+  setSpeed(speed: number): void {
+    this.speed = speed;
+  }
+
+  /**
+   * Enable/disable collision checking
+   */
+  setCollisionEnabled(enabled: boolean): void {
+    this.collisionEnabled = enabled;
+  }
+
+  /**
+   * Destroy and cleanup
+   */
+  destroy(): void {
+    this.stop();
+    this.tilemap = undefined;
+    this.queuedMove = null;
   }
 }

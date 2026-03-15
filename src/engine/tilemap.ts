@@ -65,7 +65,7 @@ export interface TileProperties {
 }
 
 /** Internal tileset representation with loaded image */
-interface TileSet {
+export interface TileSet {
   name: string;
   image: HTMLImageElement;
   firstGid: number;
@@ -216,6 +216,59 @@ export class TileMap {
   }
 
   /**
+   * Render specific layer by name
+   */
+  renderLayer(ctx: CanvasRenderingContext2D, layerName: string, camera?: Camera): void {
+    const layer = this.getLayerByName(layerName);
+    if (!layer || !layer.visible) return;
+
+    let startX = 0;
+    let startY = 0;
+    let endX = this.mapWidth;
+    let endY = this.mapHeight;
+
+    // Viewport culling if camera provided
+    if (camera) {
+      const viewport = camera.getViewport();
+      startX = Math.max(0, Math.floor(viewport.x / this.tileWidth));
+      startY = Math.max(0, Math.floor(viewport.y / this.tileHeight));
+      endX = Math.min(
+        this.mapWidth,
+        Math.ceil((viewport.x + viewport.width) / this.tileWidth) + 1,
+      );
+      endY = Math.min(
+        this.mapHeight,
+        Math.ceil((viewport.y + viewport.height) / this.tileHeight) + 1,
+      );
+    }
+
+    const prevAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = layer.opacity;
+
+    const offsetX = layer.offsetX ?? 0;
+    const offsetY = layer.offsetY ?? 0;
+
+    for (let y = startY; y < endY; y++) {
+      for (let x = startX; x < endX; x++) {
+        const tileIndex = y * this.mapWidth + x;
+        const gid = layer.data[tileIndex];
+
+        if (gid === 0) continue; // Empty tile
+
+        this.renderTile(
+          ctx,
+          gid,
+          x * this.tileWidth + offsetX,
+          y * this.tileHeight + offsetY,
+          camera,
+        );
+      }
+    }
+
+    ctx.globalAlpha = prevAlpha;
+  }
+
+  /**
    * Render a single tile at world coordinates
    */
   private renderTile(
@@ -244,8 +297,8 @@ export class TileMap {
     let destY = worldY;
     if (camera) {
       const screen = camera.worldToScreen(worldX, worldY);
-      destX = screen.x;
-      destY = screen.y;
+      destX = screen.screenX;
+      destY = screen.screenY;
     }
 
     ctx.drawImage(
@@ -486,7 +539,7 @@ export class TileMap {
 
           if (gid === 0) continue;
 
-          const props = this.getTileProperties(gid);
+          const props = this.getTilePropertiesByGid(gid);
           if (props && props[propertyName] === propertyValue) {
             results.push({ x, y, gid });
           }
@@ -552,16 +605,14 @@ export class TileMap {
 
     return canvas;
   }
-}
 
-/**
- * Helper function to load image
- */
-function loadImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error(`Failed to load image: ${src}`));
-    img.src = src;
-  });
+  /**
+   * Destroy and cleanup
+   */
+  destroy(): void {
+    this.layerCanvases.clear();
+    this.dirtyLayers.clear();
+    this.layers = [];
+    this.tilesets = [];
+  }
 }

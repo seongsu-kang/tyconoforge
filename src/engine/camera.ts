@@ -9,11 +9,33 @@
    ========================================================= */
 
 export interface CameraConfig {
+  /** Viewport width in pixels */
   viewportWidth: number;
+  /** Viewport height in pixels */
   viewportHeight: number;
-  worldWidth: number;
-  worldHeight: number;
-  followLerp?: number; // smoothness 0-1 (default 0.1)
+  /** Initial zoom level (default: 1.0) */
+  zoom?: number;
+  /** Smooth follow speed (0 = instant, 1 = very slow) */
+  smoothSpeed?: number;
+  /** Map boundaries (for constraint) */
+  mapBounds?: {
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+  };
+  /** @deprecated Use mapBounds instead */
+  worldWidth?: number;
+  /** @deprecated Use mapBounds instead */
+  worldHeight?: number;
+  /** @deprecated Use smoothSpeed instead */
+  followLerp?: number;
+}
+
+export interface CameraTransform {
+  x: number;      // Camera center X
+  y: number;      // Camera center Y
+  zoom: number;   // Zoom level
 }
 
 export class Camera {
@@ -21,13 +43,17 @@ export class Camera {
   private y: number = 0;
   private targetX: number = 0;
   private targetY: number = 0;
-  private followTarget: { x: number; y: number } | null = null;
+  private followTargetX: number | null = null;
+  private followTargetY: number | null = null;
 
   private viewportWidth: number;
   private viewportHeight: number;
-  private worldWidth: number;
-  private worldHeight: number;
-  private followLerp: number;
+  private minX: number = 0;
+  private minY: number = 0;
+  private maxX: number = 0;
+  private maxY: number = 0;
+  private smoothSpeed: number;
+  private zoom: number;
 
   // Camera shake state
   private shakeIntensity: number = 0;
@@ -43,39 +69,48 @@ export class Camera {
   constructor(config: CameraConfig) {
     this.viewportWidth = config.viewportWidth;
     this.viewportHeight = config.viewportHeight;
-    this.worldWidth = config.worldWidth;
-    this.worldHeight = config.worldHeight;
-    this.followLerp = config.followLerp ?? 0.1;
+    this.zoom = config.zoom ?? 1.0;
+    this.smoothSpeed = config.smoothSpeed ?? config.followLerp ?? 0.1;
+
+    // Handle mapBounds or legacy worldWidth/worldHeight
+    if (config.mapBounds) {
+      this.minX = config.mapBounds.minX;
+      this.minY = config.mapBounds.minY;
+      this.maxX = config.mapBounds.maxX;
+      this.maxY = config.mapBounds.maxY;
+    } else if (config.worldWidth !== undefined && config.worldHeight !== undefined) {
+      this.minX = 0;
+      this.minY = 0;
+      this.maxX = config.worldWidth;
+      this.maxY = config.worldHeight;
+    }
 
     // Center camera initially
-    this.x = this.worldWidth / 2 - this.viewportWidth / 2;
-    this.y = this.worldHeight / 2 - this.viewportHeight / 2;
+    const centerX = (this.minX + this.maxX) / 2;
+    const centerY = (this.minY + this.maxY) / 2;
+    this.x = centerX - this.viewportWidth / 2;
+    this.y = centerY - this.viewportHeight / 2;
     this.targetX = this.x;
     this.targetY = this.y;
     this.clampPosition();
   }
 
   /**
-   * Set camera target position (instant or lerped based on update)
+   * Follow target position
    */
-  setTarget(x: number, y: number): void {
-    this.targetX = x - this.viewportWidth / 2;
-    this.targetY = y - this.viewportHeight / 2;
+  follow(targetX: number, targetY: number): void {
+    this.followTargetX = targetX;
+    this.followTargetY = targetY;
+    this.targetX = targetX - this.viewportWidth / 2;
+    this.targetY = targetY - this.viewportHeight / 2;
   }
 
   /**
-   * Follow a target object continuously
-   */
-  follow(target: { x: number; y: number }): void {
-    this.followTarget = target;
-    this.setTarget(target.x, target.y);
-  }
-
-  /**
-   * Stop following target
+   * Stop following target (legacy)
    */
   unfollow(): void {
-    this.followTarget = null;
+    this.followTargetX = null;
+    this.followTargetY = null;
   }
 
   /**
@@ -87,13 +122,13 @@ export class Camera {
   }
 
   /**
-   * Update camera position with smooth interpolation
+   * Update camera (call in game loop)
    */
-  update(dt: number): void {
+  update(deltaTime: number): void {
     // Update follow target
-    if (this.followTarget) {
-      const targetCenterX = this.followTarget.x;
-      const targetCenterY = this.followTarget.y;
+    if (this.followTargetX !== null && this.followTargetY !== null) {
+      const targetCenterX = this.followTargetX;
+      const targetCenterY = this.followTargetY;
 
       // Apply dead zone
       const cameraCenterX = this.x + this.viewportWidth / 2;
@@ -111,15 +146,15 @@ export class Camera {
       }
     }
 
-    // Smooth lerp to target position
-    this.x += (this.targetX - this.x) * this.followLerp;
-    this.y += (this.targetY - this.y) * this.followLerp;
+    // Smooth interpolation to target position
+    this.x += (this.targetX - this.x) * this.smoothSpeed;
+    this.y += (this.targetY - this.y) * this.smoothSpeed;
 
     this.clampPosition();
 
     // Update camera shake
     if (this.shakeDuration > 0) {
-      this.shakeElapsed += dt;
+      this.shakeElapsed += deltaTime;
       if (this.shakeElapsed >= this.shakeDuration) {
         this.shakeDuration = 0;
         this.shakeOffsetX = 0;
@@ -135,20 +170,18 @@ export class Camera {
   }
 
   /**
-   * Clamp camera position to world boundaries
+   * Clamp camera position to map boundaries
    */
   private clampPosition(): void {
-    const minX = 0;
-    const maxX = Math.max(0, this.worldWidth - this.viewportWidth);
-    const minY = 0;
-    const maxY = Math.max(0, this.worldHeight - this.viewportHeight);
+    const maxCameraX = Math.max(this.minX, this.maxX - this.viewportWidth);
+    const maxCameraY = Math.max(this.minY, this.maxY - this.viewportHeight);
 
-    this.x = Math.max(minX, Math.min(maxX, this.x));
-    this.y = Math.max(minY, Math.min(maxY, this.y));
+    this.x = Math.max(this.minX, Math.min(maxCameraX, this.x));
+    this.y = Math.max(this.minY, Math.min(maxCameraY, this.y));
   }
 
   /**
-   * Trigger camera shake effect
+   * Shake camera (for effects)
    */
   shake(intensity: number, duration: number): void {
     this.shakeIntensity = intensity;
@@ -157,22 +190,57 @@ export class Camera {
   }
 
   /**
+   * Stop shake
+   */
+  stopShake(): void {
+    this.shakeDuration = 0;
+    this.shakeElapsed = 0;
+    this.shakeOffsetX = 0;
+    this.shakeOffsetY = 0;
+  }
+
+  /**
+   * Set zoom level
+   */
+  setZoom(zoom: number): void {
+    this.zoom = Math.max(0.1, zoom);
+  }
+
+  /**
+   * Get zoom level
+   */
+  getZoom(): number {
+    return this.zoom;
+  }
+
+  /**
+   * Get camera transform for rendering
+   */
+  getTransform(): CameraTransform {
+    return {
+      x: this.x + this.viewportWidth / 2 + this.shakeOffsetX,
+      y: this.y + this.viewportHeight / 2 + this.shakeOffsetY,
+      zoom: this.zoom,
+    };
+  }
+
+  /**
    * Convert world coordinates to screen coordinates
    */
-  worldToScreen(x: number, y: number): { x: number; y: number } {
+  worldToScreen(worldX: number, worldY: number): { screenX: number; screenY: number } {
     return {
-      x: x - this.x + this.shakeOffsetX,
-      y: y - this.y + this.shakeOffsetY,
+      screenX: (worldX - this.x) * this.zoom + this.shakeOffsetX,
+      screenY: (worldY - this.y) * this.zoom + this.shakeOffsetY,
     };
   }
 
   /**
    * Convert screen coordinates to world coordinates
    */
-  screenToWorld(x: number, y: number): { x: number; y: number } {
+  screenToWorld(screenX: number, screenY: number): { worldX: number; worldY: number } {
     return {
-      x: x + this.x - this.shakeOffsetX,
-      y: y + this.y - this.shakeOffsetY,
+      worldX: (screenX - this.shakeOffsetX) / this.zoom + this.x,
+      worldY: (screenY - this.shakeOffsetY) / this.zoom + this.y,
     };
   }
 
@@ -226,12 +294,22 @@ export class Camera {
   }
 
   /**
-   * Update world bounds
+   * Set map boundaries
+   */
+  setBounds(minX: number, minY: number, maxX: number, maxY: number): void {
+    this.minX = minX;
+    this.minY = minY;
+    this.maxX = maxX;
+    this.maxY = maxY;
+    this.clampPosition();
+  }
+
+  /**
+   * Update world bounds (legacy)
+   * @deprecated Use setBounds() instead
    */
   setWorldBounds(width: number, height: number): void {
-    this.worldWidth = width;
-    this.worldHeight = height;
-    this.clampPosition();
+    this.setBounds(0, 0, width, height);
   }
 
   /**
@@ -262,5 +340,14 @@ export class Camera {
       y + height >= this.y - margin &&
       y <= this.y + this.viewportHeight + margin
     );
+  }
+
+  /**
+   * Destroy and cleanup
+   */
+  destroy(): void {
+    this.stopShake();
+    this.followTargetX = null;
+    this.followTargetY = null;
   }
 }

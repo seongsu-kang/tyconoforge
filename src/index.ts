@@ -99,25 +99,25 @@ export { Camera } from './engine/camera';
 export type { CameraConfig } from './engine/camera';
 
 export { TileMap } from './engine/tilemap';
-export type { TileMapConfig, TileLayer, TileSet } from './engine/tilemap';
+export type { TileMapConfig, TileLayer, TilesetDef, TiledMapData, TileProperties } from './engine/tilemap';
 
 export { Sprite } from './engine/sprite';
 export type { SpriteSheetConfig, AnimationDef } from './engine/sprite';
 
 export { Movement } from './engine/movement';
-export type { MovementConfig, TileMapLike } from './engine/movement';
+export type { MovementConfig, Position, TilePosition } from './engine/movement';
 
 export { GameLoop } from './engine/game-loop';
 export type { GameLoopConfig } from './engine/game-loop';
 
 export { EventBus, eventBus } from './engine/event-bus';
-export type { EventHandler } from './engine/event-bus';
+export type { EventCallback, EventSubscription } from './engine/event-bus';
 
 export { AssetLoader } from './engine/asset-loader';
-export type { AssetManifest, AssetType, LoadProgress } from './engine/asset-loader';
+export type { AssetConfig, LoadProgress } from './engine/asset-loader';
 
 export { InputManager } from './engine/input-manager';
-export type { InputBindings, MouseButton } from './engine/input-manager';
+export type { InputConfig, InputAction, InputKey } from './engine/input-manager';
 
-export { SceneManager } from './engine/scene-manager';
-export type { Scene, TransitionEffect } from './engine/scene-manager';
+export { SceneManager, Scene } from './engine/scene-manager';
+export type { Scene, TransitionConfig, SceneConfig } from './engine/scene-manager';
