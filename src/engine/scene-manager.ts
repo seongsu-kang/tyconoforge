@@ -172,240 +172,208 @@ export class SceneManager {
   }
 
   /**
-   * Get the currently active scene.
+   * Get current active scene
    */
   getCurrentScene(): Scene | null {
     if (this.sceneStack.length === 0) return null;
-    return this.sceneStack[this.sceneStack.length - 1].scene;
+    return this.sceneStack[this.sceneStack.length - 1];
   }
 
   /**
-   * Get the current scene name.
+   * Get scene stack depth
    */
-  getCurrentSceneName(): string | null {
-    if (this.sceneStack.length === 0) return null;
-    return this.sceneStack[this.sceneStack.length - 1].name;
+  getStackDepth(): number {
+    return this.sceneStack.length;
   }
 
   /**
-   * Start the scene manager with initial scene.
-   * Automatically starts the game loop.
+   * Update current scene
    */
-  start(initialScene: string, data?: any): void {
-    if (!this.canvas || !this.ctx) {
-      console.error('[SceneManager] Canvas not set. Call setCanvas() first.');
-      return;
-    }
-
-    // Switch to initial scene
-    this.switch(initialScene, data);
-
-    // Start game loop
-    this.gameLoop.start(
-      (dt) => this.updateAll(dt),
-      () => this.renderAll()
-    );
-  }
-
-  /**
-   * Stop the scene manager and game loop.
-   */
-  stop(): void {
-    // Exit all scenes
-    for (const entry of this.sceneStack) {
-      entry.scene.exit();
-    }
-
-    this.sceneStack = [];
-    this.transition = null;
-
-    // Stop game loop
-    this.gameLoop.stop();
-  }
-
-  /**
-   * Pause the scene manager (stops updates but continues rendering).
-   */
-  pause(): void {
-    this.gameLoop.pause();
-  }
-
-  /**
-   * Resume the scene manager.
-   */
-  resume(): void {
-    this.gameLoop.resume();
-  }
-
-  /* ── Internal Update/Render ───────────────────────────── */
-
-  private updateAll(dt: number): void {
+  update(deltaTime: number): void {
     // Update transition
     if (this.transition) {
-      this.updateTransition(dt);
+      this.updateTransition(deltaTime);
       return;
     }
 
     // Update current scene only (top of stack)
     const current = this.getCurrentScene();
     if (current) {
-      current.update(dt);
+      current.update(deltaTime);
     }
   }
 
-  private renderAll(): void {
-    if (!this.ctx) return;
-
+  /**
+   * Render current scene (and transitions)
+   */
+  render(ctx: CanvasRenderingContext2D): void {
     // Render transition
     if (this.transition) {
-      this.renderTransition(this.ctx);
+      this.renderTransition(ctx);
       return;
     }
 
     // Render all scenes in stack (bottom to top)
     // This allows overlay scenes to render on top
-    for (const entry of this.sceneStack) {
-      entry.scene.render(this.ctx);
+    for (const scene of this.sceneStack) {
+      scene.render(ctx);
     }
   }
 
-  private performSwitch(name: string, scene: Scene, data?: any): void {
-    // Exit all current scenes
-    for (const entry of this.sceneStack) {
-      entry.scene.exit();
-      this.eventBus.emit('scene:exit', { name: entry.name });
+  /**
+   * Check if transition is active
+   */
+  isTransitioning(): boolean {
+    return this.transition !== null;
+  }
+
+  /**
+   * Destroy and cleanup
+   */
+  destroy(): void {
+    // Exit all scenes
+    for (const scene of this.sceneStack) {
+      scene.exit();
     }
 
-    // Clear stack
     this.sceneStack = [];
-
-    // Push new scene
-    this.sceneStack.push({ name, scene });
-
-    // Enter new scene
-    scene.enter(data);
-
-    // Emit event
-    this.eventBus.emit('scene:enter', { name, data });
+    this.transition = null;
   }
 
-  private updateTransition(dt: number): void {
+  /* ── Internal Transition Helpers ───────────────────────── */
+
+  private startTransition(
+    targetScene: Scene,
+    config: TransitionConfig,
+    data: any,
+    mode: 'push' | 'pop' | 'replace' | 'reset',
+  ): void {
+    const current = this.getCurrentScene();
+
+    this.transition = {
+      type: config.type,
+      duration: config.duration / 1000, // Convert to seconds
+      elapsed: 0,
+      fromScene: current,
+      toScene: targetScene,
+      data,
+      config: { ...config, mode } as any,
+    };
+  }
+
+  private updateTransition(deltaTime: number): void {
     if (!this.transition) return;
 
-    this.transition.elapsed += dt;
+    this.transition.elapsed += deltaTime;
 
     // Check if transition complete
     if (this.transition.elapsed >= this.transition.duration) {
-      // Perform actual scene switch
-      const scene = this.scenes.get(this.transition.toScene)!;
-      this.performSwitch(this.transition.toScene, scene, this.transition.data);
+      // Complete transition based on mode
+      const mode = (this.transition.config as any)?.mode;
+      const { toScene, data } = this.transition;
+
+      switch (mode) {
+        case 'push':
+          this.sceneStack.push(toScene);
+          toScene.enter(data);
+          break;
+        case 'pop':
+          const popped = this.sceneStack.pop();
+          if (popped) popped.exit();
+          const resumed = this.getCurrentScene();
+          if (resumed && resumed.resume) resumed.resume();
+          break;
+        case 'replace':
+          const replaced = this.sceneStack.pop();
+          if (replaced) replaced.exit();
+          this.sceneStack.push(toScene);
+          toScene.enter(data);
+          break;
+        case 'reset':
+          for (const s of this.sceneStack) s.exit();
+          this.sceneStack = [toScene];
+          toScene.enter(data);
+          break;
+      }
+
       this.transition = null;
     }
   }
 
   private renderTransition(ctx: CanvasRenderingContext2D): void {
-    if (!this.transition || !this.canvas) return;
+    if (!this.transition) return;
 
     const progress = Math.min(1, this.transition.elapsed / this.transition.duration);
+    const { type, config } = this.transition;
 
-    switch (this.transition.effect) {
+    switch (type) {
       case 'fade':
-        this.renderFadeTransition(ctx, progress);
+        this.renderFadeTransition(ctx, progress, config?.color ?? '#000000');
         break;
       case 'slide':
-        this.renderSlideTransition(ctx, progress);
+        this.renderSlideTransition(ctx, progress, config?.direction ?? 'left');
         break;
     }
   }
 
-  private renderFadeTransition(ctx: CanvasRenderingContext2D, progress: number): void {
-    if (!this.canvas) return;
+  private renderFadeTransition(ctx: CanvasRenderingContext2D, progress: number, color: string): void {
+    const { fromScene, toScene } = this.transition!;
 
-    // Render fade to black
-    ctx.fillStyle = 'black';
-    ctx.globalAlpha = progress < 0.5 ? progress * 2 : (1 - progress) * 2;
-    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-    ctx.globalAlpha = 1;
-
-    // At halfway point, switch scenes
-    if (progress >= 0.5 && this.transition) {
-      const toScene = this.scenes.get(this.transition.toScene);
-      if (toScene) {
-        toScene.render(ctx);
-      }
+    // Render current or new scene
+    if (progress < 0.5) {
+      fromScene?.render(ctx);
     } else {
-      const current = this.getCurrentScene();
-      if (current) {
-        current.render(ctx);
-      }
-    }
-  }
-
-  private renderSlideTransition(ctx: CanvasRenderingContext2D, progress: number): void {
-    if (!this.canvas) return;
-
-    const width = this.canvas.width;
-    const offset = Math.floor(progress * width);
-
-    // Save context
-    ctx.save();
-
-    // Render old scene sliding out
-    ctx.translate(-offset, 0);
-    const current = this.getCurrentScene();
-    if (current) {
-      current.render(ctx);
-    }
-
-    // Render new scene sliding in
-    ctx.translate(width, 0);
-    const toScene = this.scenes.get(this.transition!.toScene);
-    if (toScene) {
       toScene.render(ctx);
     }
 
-    // Restore context
+    // Render fade overlay
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.globalAlpha = progress < 0.5 ? progress * 2 : (1 - progress) * 2;
+    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
     ctx.restore();
   }
 
-  private getTransitionDuration(effect: TransitionEffect): number {
-    switch (effect) {
-      case 'fade':
-        return 0.5; // 500ms
-      case 'slide':
-        return 0.3; // 300ms
-      case 'none':
-        return 0;
+  private renderSlideTransition(
+    ctx: CanvasRenderingContext2D,
+    progress: number,
+    direction: 'up' | 'down' | 'left' | 'right',
+  ): void {
+    const { fromScene, toScene } = this.transition!;
+    const width = ctx.canvas.width;
+    const height = ctx.canvas.height;
+
+    let offsetX = 0;
+    let offsetY = 0;
+
+    switch (direction) {
+      case 'left':
+        offsetX = -progress * width;
+        break;
+      case 'right':
+        offsetX = progress * width;
+        break;
+      case 'up':
+        offsetY = -progress * height;
+        break;
+      case 'down':
+        offsetY = progress * height;
+        break;
     }
-  }
 
-  /* ── Debug/Utility ────────────────────────────────────── */
+    ctx.save();
 
-  /**
-   * Get all registered scene names.
-   */
-  getSceneNames(): string[] {
-    return Array.from(this.scenes.keys());
-  }
+    // Render old scene sliding out
+    ctx.translate(offsetX, offsetY);
+    fromScene?.render(ctx);
 
-  /**
-   * Get scene stack (debugging).
-   */
-  getSceneStack(): string[] {
-    return this.sceneStack.map((entry) => entry.name);
-  }
+    // Render new scene sliding in
+    ctx.translate(
+      direction === 'left' ? width : direction === 'right' ? -width : 0,
+      direction === 'up' ? height : direction === 'down' ? -height : 0,
+    );
+    toScene.render(ctx);
 
-  /**
-   * Check if a scene is registered.
-   */
-  hasScene(name: string): boolean {
-    return this.scenes.has(name);
-  }
-
-  /**
-   * Check if currently transitioning.
-   */
-  isTransitioning(): boolean {
-    return this.transition !== null;
+    ctx.restore();
   }
 }
