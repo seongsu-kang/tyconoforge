@@ -14,12 +14,10 @@ export interface GameLoopConfig {
   timestep?: number;
   /** Maximum frame delta (prevent spiral of death) */
   maxDelta?: number;
-  /** Canvas context for rendering (optional, can be set via setContext) */
-  context?: CanvasRenderingContext2D;
 }
 
 type UpdateCallback = (deltaTime: number) => void;
-type RenderCallback = (ctx: CanvasRenderingContext2D) => void;
+type RenderCallback = () => void;
 
 /* ── Game Loop Implementation ──────────────────────── */
 
@@ -32,7 +30,6 @@ export class GameLoop {
 
   private updateFn: UpdateCallback | null = null;
   private renderFn: RenderCallback | null = null;
-  private canvasContext: CanvasRenderingContext2D | null = null;
 
   private rafId: number | null = null;
   private lastTime = 0;
@@ -52,14 +49,6 @@ export class GameLoop {
     this.timestep = config?.timestep ?? 16.667;
     this.maxDelta = config?.maxDelta ?? 100;
     this.frameTime = this.timestep;
-    this.canvasContext = config?.context ?? null;
-  }
-
-  /**
-   * Set canvas rendering context (needed for render callback)
-   */
-  setContext(ctx: CanvasRenderingContext2D): void {
-    this.canvasContext = ctx;
   }
 
   /**
@@ -78,8 +67,12 @@ export class GameLoop {
 
   /**
    * Start game loop
+   * Supports both legacy (start(update, render)) and new (onUpdate/onRender + start()) APIs
    */
-  start(): void {
+  start(updateFn?: UpdateCallback, renderFn?: RenderCallback): void {
+    if (updateFn) this.updateFn = updateFn;
+    if (renderFn) this.renderFn = renderFn;
+
     if (this.running) {
       console.warn('[GameLoop] Already running');
       return;
@@ -174,7 +167,6 @@ export class GameLoop {
     this.stop();
     this.updateFn = null;
     this.renderFn = null;
-    this.canvasContext = null;
   }
 
   /* ── Internal Loop ─────────────────────────────────── */
@@ -194,42 +186,32 @@ export class GameLoop {
       deltaMs = this.maxDelta;
     }
 
-    // Update elapsed time
-    this.elapsedTime += deltaMs;
-
     // Update FPS counter
     this.updateFPS(deltaMs);
 
     // Skip updates if paused (still render)
     if (this.paused) {
-      if (this.renderFn && this.canvasContext) {
-        this.renderFn(this.canvasContext);
+      if (this.renderFn) {
+        this.renderFn();
       }
       return;
     }
 
-    if (this.fixedTimestep) {
-      // Fixed timestep accumulator
-      this.accumulator += deltaMs;
+    // Fixed timestep accumulator
+    this.accumulator += deltaMs;
 
-      // Run update at fixed intervals
-      const dt = this.frameTime / 1000; // Convert to seconds
-      while (this.accumulator >= this.frameTime) {
-        if (this.updateFn) {
-          this.updateFn(dt);
-        }
-        this.accumulator -= this.frameTime;
-      }
-    } else {
-      // Variable timestep
+    // Run update at fixed intervals
+    const dt = this.frameTime / 1000; // Convert to seconds
+    while (this.accumulator >= this.frameTime) {
       if (this.updateFn) {
-        this.updateFn(deltaMs / 1000);
+        this.updateFn(dt);
       }
+      this.accumulator -= this.frameTime;
     }
 
     // Render at variable framerate
-    if (this.renderFn && this.canvasContext) {
-      this.renderFn(this.canvasContext);
+    if (this.renderFn) {
+      this.renderFn();
     }
   }
 
@@ -240,13 +222,6 @@ export class GameLoop {
     // Update FPS every second
     if (this.fpsTimer >= 1000) {
       this.currentFPS = Math.round((this.frameCount / this.fpsTimer) * 1000);
-
-      // Track FPS history for average calculation (keep last 5 seconds)
-      this.fpsHistory.push(this.currentFPS);
-      if (this.fpsHistory.length > 5) {
-        this.fpsHistory.shift();
-      }
-
       this.frameCount = 0;
       this.fpsTimer = 0;
     }

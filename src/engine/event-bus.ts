@@ -5,46 +5,45 @@
    Zero dependencies, type-safe event handlers with cleanup.
    ========================================================= */
 
-export type EventHandler<T = any> = (data: T) => void;
+export type EventCallback<T = any> = (data: T) => void;
+
+export interface EventSubscription {
+  unsubscribe(): void;
+}
 
 /* ── Event Bus Implementation ──────────────────────── */
 
 class EventBus {
-  private handlers: Map<string, Set<EventHandler>> = new Map();
+  private handlers: Map<string, Set<EventCallback>> = new Map();
 
   /**
-   * Subscribe to an event. Returns unsubscribe function.
-   * @param event - Event name
-   * @param handler - Callback function
-   * @returns Cleanup function to remove this handler
+   * Subscribe to event
    */
-  on<T = any>(event: string, handler: EventHandler<T>): () => void {
+  on<T = any>(event: string, callback: EventCallback<T>): EventSubscription {
     if (!this.handlers.has(event)) {
       this.handlers.set(event, new Set());
     }
-    this.handlers.get(event)!.add(handler as EventHandler);
+    this.handlers.get(event)!.add(callback as EventCallback);
 
-    // Return cleanup function
-    return () => this.off(event, handler);
-  }
-
-  /**
-   * Subscribe to an event, auto-remove after first trigger.
-   * @param event - Event name
-   * @param handler - Callback function
-   */
-  once<T = any>(event: string, handler: EventHandler<T>): void {
-    const wrappedHandler = (data: T) => {
-      handler(data);
-      this.off(event, wrappedHandler as EventHandler);
+    // Return subscription object
+    return {
+      unsubscribe: () => this.off(event, callback),
     };
-    this.on(event, wrappedHandler as EventHandler);
   }
 
   /**
-   * Emit an event to all subscribers.
-   * @param event - Event name
-   * @param data - Optional event data
+   * Subscribe to event (once)
+   */
+  once<T = any>(event: string, callback: EventCallback<T>): EventSubscription {
+    const wrappedHandler = (data: T) => {
+      callback(data);
+      this.off(event, wrappedHandler as EventCallback);
+    };
+    return this.on(event, wrappedHandler as EventCallback);
+  }
+
+  /**
+   * Emit event
    */
   emit<T = any>(event: string, data?: T): void {
     const eventHandlers = this.handlers.get(event);
@@ -62,20 +61,12 @@ class EventBus {
   }
 
   /**
-   * Unsubscribe from an event.
-   * @param event - Event name
-   * @param handler - Optional specific handler to remove (removes all if omitted)
+   * Remove specific callback
    */
-  off(event: string, handler?: EventHandler): void {
-    if (!handler) {
-      // Remove all handlers for this event
-      this.handlers.delete(event);
-      return;
-    }
-
+  off(event: string, callback: EventCallback): void {
     const eventHandlers = this.handlers.get(event);
     if (eventHandlers) {
-      eventHandlers.delete(handler);
+      eventHandlers.delete(callback);
       if (eventHandlers.size === 0) {
         this.handlers.delete(event);
       }
@@ -83,24 +74,36 @@ class EventBus {
   }
 
   /**
-   * Clear all event handlers.
+   * Remove all listeners for event
    */
-  clear(): void {
-    this.handlers.clear();
+  removeAllListeners(event?: string): void {
+    if (event) {
+      this.handlers.delete(event);
+    } else {
+      this.handlers.clear();
+    }
   }
 
   /**
-   * Get count of handlers for an event (debugging).
+   * Get listener count for event
    */
-  getHandlerCount(event: string): number {
+  listenerCount(event: string): number {
     return this.handlers.get(event)?.size ?? 0;
   }
 
   /**
-   * Get all registered event names (debugging).
+   * Check if event has listeners
    */
-  getEventNames(): string[] {
-    return Array.from(this.handlers.keys());
+  hasListeners(event: string): boolean {
+    const handlers = this.handlers.get(event);
+    return handlers !== undefined && handlers.size > 0;
+  }
+
+  /**
+   * Destroy and cleanup
+   */
+  destroy(): void {
+    this.handlers.clear();
   }
 }
 

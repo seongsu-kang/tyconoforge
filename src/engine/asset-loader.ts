@@ -8,19 +8,24 @@
    - Type-safe manifest format
    ========================================================= */
 
-export type AssetType = 'image' | 'json' | 'audio';
-
-export interface AssetManifest {
-  [id: string]: {
-    type: AssetType;
-    url: string;
-  };
+export interface AssetConfig {
+  /** Asset type */
+  type: 'image' | 'json' | 'audio';
+  /** Asset URL */
+  url: string;
+  /** Asset key for retrieval */
+  key: string;
 }
 
 export interface LoadProgress {
-  loaded: number;
+  /** Total assets to load */
   total: number;
-  percentage: number;
+  /** Assets loaded */
+  loaded: number;
+  /** Loading percentage (0-100) */
+  percent: number;
+  /** Currently loading asset key */
+  current: string;
 }
 
 /* ── Asset Loader Implementation ──────────────────────── */
@@ -28,61 +33,61 @@ export interface LoadProgress {
 export class AssetLoader {
   private cache: Map<string, any> = new Map();
   private loading: Map<string, Promise<any>> = new Map();
-  private progress: LoadProgress = { loaded: 0, total: 0, percentage: 0 };
+  private progress: LoadProgress = { loaded: 0, total: 0, percent: 0, current: '' };
 
   /**
-   * Load an image from URL.
-   * Returns cached image if already loaded.
+   * Load single image
    */
-  async loadImage(url: string): Promise<HTMLImageElement> {
+  async loadImage(key: string, url: string): Promise<HTMLImageElement> {
     // Check cache first
-    if (this.cache.has(url)) {
-      return this.cache.get(url) as HTMLImageElement;
+    if (this.cache.has(key)) {
+      return this.cache.get(key) as HTMLImageElement;
     }
 
     // Check if already loading
-    if (this.loading.has(url)) {
-      return this.loading.get(url) as Promise<HTMLImageElement>;
+    if (this.loading.has(key)) {
+      return this.loading.get(key) as Promise<HTMLImageElement>;
     }
 
     // Start loading
+    this.progress.current = key;
     const promise = new Promise<HTMLImageElement>((resolve, reject) => {
       const img = new Image();
 
       img.onload = () => {
-        this.cache.set(url, img);
-        this.loading.delete(url);
+        this.cache.set(key, img);
+        this.loading.delete(key);
         resolve(img);
       };
 
       img.onerror = () => {
-        this.loading.delete(url);
+        this.loading.delete(key);
         reject(new Error(`Failed to load image: ${url}`));
       };
 
       img.src = url;
     });
 
-    this.loading.set(url, promise);
+    this.loading.set(key, promise);
     return promise;
   }
 
   /**
-   * Load JSON data from URL.
-   * Returns cached data if already loaded.
+   * Load single JSON
    */
-  async loadJSON<T = any>(url: string): Promise<T> {
+  async loadJSON<T = any>(key: string, url: string): Promise<T> {
     // Check cache first
-    if (this.cache.has(url)) {
-      return this.cache.get(url) as T;
+    if (this.cache.has(key)) {
+      return this.cache.get(key) as T;
     }
 
     // Check if already loading
-    if (this.loading.has(url)) {
-      return this.loading.get(url) as Promise<T>;
+    if (this.loading.has(key)) {
+      return this.loading.get(key) as Promise<T>;
     }
 
     // Start loading
+    this.progress.current = key;
     const promise = fetch(url)
       .then((response) => {
         if (!response.ok) {
@@ -91,46 +96,46 @@ export class AssetLoader {
         return response.json();
       })
       .then((data: T) => {
-        this.cache.set(url, data);
-        this.loading.delete(url);
+        this.cache.set(key, data);
+        this.loading.delete(key);
         return data;
       })
       .catch((error) => {
-        this.loading.delete(url);
+        this.loading.delete(key);
         throw error;
       });
 
-    this.loading.set(url, promise);
+    this.loading.set(key, promise);
     return promise;
   }
 
   /**
-   * Load audio from URL.
-   * Returns cached audio if already loaded.
+   * Load single audio
    */
-  async loadAudio(url: string): Promise<HTMLAudioElement> {
+  async loadAudio(key: string, url: string): Promise<HTMLAudioElement> {
     // Check cache first
-    if (this.cache.has(url)) {
-      return this.cache.get(url) as HTMLAudioElement;
+    if (this.cache.has(key)) {
+      return this.cache.get(key) as HTMLAudioElement;
     }
 
     // Check if already loading
-    if (this.loading.has(url)) {
-      return this.loading.get(url) as Promise<HTMLAudioElement>;
+    if (this.loading.has(key)) {
+      return this.loading.get(key) as Promise<HTMLAudioElement>;
     }
 
     // Start loading
+    this.progress.current = key;
     const promise = new Promise<HTMLAudioElement>((resolve, reject) => {
       const audio = new Audio();
 
       audio.oncanplaythrough = () => {
-        this.cache.set(url, audio);
-        this.loading.delete(url);
+        this.cache.set(key, audio);
+        this.loading.delete(key);
         resolve(audio);
       };
 
       audio.onerror = () => {
-        this.loading.delete(url);
+        this.loading.delete(key);
         reject(new Error(`Failed to load audio: ${url}`));
       };
 
@@ -138,129 +143,113 @@ export class AssetLoader {
       audio.load();
     });
 
-    this.loading.set(url, promise);
+    this.loading.set(key, promise);
     return promise;
   }
 
   /**
-   * Load multiple assets from a manifest.
-   * Returns a Map of loaded assets keyed by their manifest ID.
-   *
-   * @example
-   * const manifest = {
-   *   'hero': { type: 'image', url: '/sprites/hero.png' },
-   *   'map': { type: 'json', url: '/data/map.json' }
-   * };
-   * const assets = await loader.loadMultiple(manifest);
-   * const heroImage = assets.get('hero');
+   * Load multiple assets
    */
-  async loadMultiple(manifest: AssetManifest): Promise<Map<string, any>> {
-    const results = new Map<string, any>();
-    const entries = Object.entries(manifest);
-
+  async loadAssets(assets: AssetConfig[]): Promise<void> {
     // Reset progress
     this.progress = {
       loaded: 0,
-      total: entries.length,
-      percentage: 0,
+      total: assets.length,
+      percent: 0,
+      current: '',
     };
 
     // Load all assets
-    const promises = entries.map(async ([id, asset]) => {
+    const promises = assets.map(async (asset) => {
       try {
-        let loadedAsset: any;
+        this.progress.current = asset.key;
 
         switch (asset.type) {
           case 'image':
-            loadedAsset = await this.loadImage(asset.url);
+            await this.loadImage(asset.key, asset.url);
             break;
           case 'json':
-            loadedAsset = await this.loadJSON(asset.url);
+            await this.loadJSON(asset.key, asset.url);
             break;
           case 'audio':
-            loadedAsset = await this.loadAudio(asset.url);
+            await this.loadAudio(asset.key, asset.url);
             break;
           default:
             throw new Error(`Unknown asset type: ${asset.type}`);
         }
 
-        results.set(id, loadedAsset);
-
         // Update progress
         this.progress.loaded++;
-        this.progress.percentage = Math.round(
+        this.progress.percent = Math.round(
           (this.progress.loaded / this.progress.total) * 100
         );
 
-        return { id, success: true };
+        return { key: asset.key, success: true };
       } catch (error) {
-        console.error(`Failed to load asset "${id}":`, error);
-        return { id, success: false, error };
+        console.error(`Failed to load asset "${asset.key}":`, error);
+        return { key: asset.key, success: false, error };
       }
     });
 
     // Wait for all assets to load
     await Promise.all(promises);
-
-    return results;
   }
 
   /**
-   * Get a cached asset by URL or manifest ID.
-   * Returns undefined if not loaded.
+   * Get loaded image
    */
-  get<T = any>(id: string): T | undefined {
-    return this.cache.get(id) as T | undefined;
+  getImage(key: string): HTMLImageElement | null {
+    return this.cache.get(key) ?? null;
   }
 
   /**
-   * Check if an asset is already loaded.
+   * Get loaded JSON
    */
-  has(id: string): boolean {
-    return this.cache.has(id);
+  getJSON<T = any>(key: string): T | null {
+    return this.cache.get(key) ?? null;
   }
 
   /**
-   * Clear all cached assets.
+   * Get loaded audio
    */
-  clear(): void {
-    this.cache.clear();
-    this.loading.clear();
-    this.progress = { loaded: 0, total: 0, percentage: 0 };
+  getAudio(key: string): HTMLAudioElement | null {
+    return this.cache.get(key) ?? null;
   }
 
   /**
-   * Clear a specific cached asset.
+   * Check if asset is loaded
    */
-  remove(id: string): void {
-    this.cache.delete(id);
+  has(key: string): boolean {
+    return this.cache.has(key);
   }
 
   /**
-   * Get current loading progress.
+   * Get load progress
    */
   getProgress(): LoadProgress {
     return { ...this.progress };
   }
 
   /**
-   * Check if currently loading any assets.
+   * Clear cache
    */
-  isLoading(): boolean {
-    return this.loading.size > 0;
+  clear(): void {
+    this.cache.clear();
+    this.loading.clear();
+    this.progress = { loaded: 0, total: 0, percent: 0, current: '' };
   }
 
   /**
-   * Get all cached asset IDs.
+   * Remove specific asset from cache
    */
-  getCachedIds(): string[] {
-    return Array.from(this.cache.keys());
+  remove(key: string): void {
+    this.cache.delete(key);
   }
 
   /**
-   * Get cache size (number of cached assets).
+   * Destroy and cleanup
    */
-  getCacheSize(): number {
-    return this.cache.size;
+  destroy(): void {
+    this.clear();
   }
 }
