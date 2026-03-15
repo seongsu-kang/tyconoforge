@@ -63,6 +63,8 @@ export {
   getAccessory,
   getAccessoryForDirection,
   getAllAccessories,
+  getAccessoryRequiredLevel,
+  isAccessoryUnlocked,
   getAccessoryCost,
 } from './accessories';
 
