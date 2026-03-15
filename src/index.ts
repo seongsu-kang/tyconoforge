@@ -92,3 +92,20 @@ export {
 } from './standalone';
 
 export type { Blueprint, BlueprintPixel } from './standalone';
+
+// ── Engine Modules ──────────────────────────────────────
+
+export { GameLoop } from './engine/game-loop';
+export type { GameLoopConfig } from './engine/game-loop';
+
+export { EventBus, eventBus } from './engine/event-bus';
+export type { EventHandler } from './engine/event-bus';
+
+export { AssetLoader } from './engine/asset-loader';
+export type { AssetManifest, AssetType, LoadProgress } from './engine/asset-loader';
+
+export { InputManager, inputManager } from './engine/input-manager';
+export type { KeyBinding } from './engine/input-manager';
+
+export { SceneManager, sceneManager } from './engine/scene-manager';
+export type { Scene, TransitionEffect } from './engine/scene-manager';
