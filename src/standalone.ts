@@ -372,6 +372,6 @@ export { Sprite } from './engine/sprite';
 export { Movement } from './engine/movement';
 export { GameLoop } from './engine/game-loop';
 export { EventBus, eventBus } from './engine/event-bus';
-export { AssetLoader, assetLoader } from './engine/asset-loader';
+export { AssetLoader } from './engine/asset-loader';
 export { InputManager } from './engine/input-manager';
 export { SceneManager } from './engine/scene-manager';
