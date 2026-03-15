@@ -120,4 +120,4 @@ export { InputManager } from './engine/input-manager';
 export type { InputConfig, InputAction, InputKey } from './engine/input-manager';
 
 export { SceneManager, Scene } from './engine/scene-manager';
-export type { Scene, TransitionConfig, SceneConfig } from './engine/scene-manager';
+export type { SceneConfig, TransitionConfig } from './engine/scene-manager';
