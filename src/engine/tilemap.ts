@@ -10,86 +10,77 @@
 
 import type { Camera } from './camera';
 
+/** Tiled JSON tilemap data */
+export interface TiledMapData {
+  width: number;          // Map width in tiles
+  height: number;         // Map height in tiles
+  tilewidth: number;      // Tile width in pixels
+  tileheight: number;     // Tile height in pixels
+  layers: TileLayer[];    // Tile layers
+  tilesets: TilesetDef[]; // Tileset definitions
+}
+
 export interface TileMapConfig {
-  tileWidth: number;
-  tileHeight: number;
-  mapWidth: number; // in tiles
-  mapHeight: number; // in tiles
-  layers: TileLayer[];
-  tilesets: TileSet[];
+  /** Tiled JSON tilemap data */
+  data: TiledMapData;
+  /** Tile size in pixels (default: from data) */
+  tileSize?: number;
+  /** Tileset images */
+  tilesets: HTMLImageElement[];
 }
 
 export interface TileLayer {
-  name: string;
-  data: number[]; // flattened tile indices (0 = empty)
-  visible: boolean;
-  opacity: number;
-  properties?: Record<string, any>;
+  name: string;           // Layer name (e.g., "ground", "collision", "foreground")
+  type: "tilelayer";
+  width: number;          // Layer width in tiles
+  height: number;         // Layer height in tiles
+  data: number[];         // Tile GIDs (flat array, row-major)
+  visible: boolean;       // Layer visibility
+  opacity: number;        // 0.0 - 1.0
+  properties?: Record<string, any>; // Custom properties
   offsetX?: number;
   offsetY?: number;
 }
 
-export interface TileSet {
+export interface TilesetDef {
+  firstgid: number;       // First global tile ID
+  name: string;           // Tileset name
+  tilewidth: number;      // Tile width
+  tileheight: number;     // Tile height
+  imagewidth: number;     // Tileset image width
+  imageheight: number;    // Tileset image height
+  columns: number;        // Columns in tileset
+  tilecount: number;      // Total tiles
+  image: string;          // Image file path
+  tiles?: TileProperties[]; // Per-tile properties
+}
+
+export interface TileProperties {
+  id: number;             // Local tile ID
+  properties?: {
+    collision?: boolean;  // Is this tile collidable?
+    interact?: boolean;   // Is this tile interactable?
+    type?: string;        // Custom type (e.g., "water", "door")
+  };
+}
+
+/** Internal tileset representation with loaded image */
+interface TileSet {
   name: string;
   image: HTMLImageElement;
-  firstGid: number; // first global ID for this tileset
+  firstGid: number;
   tileWidth: number;
   tileHeight: number;
   imageWidth: number;
   imageHeight: number;
   tileCount: number;
   columns: number;
-  spacing?: number;
-  margin?: number;
-  tileProperties?: Map<number, Record<string, any>>; // local tile ID → properties
+  spacing: number;
+  margin: number;
+  tileProperties?: Map<number, Record<string, any>>;
 }
 
-/**
- * Tiled JSON format interfaces
- */
-interface TiledJSON {
-  width: number;
-  height: number;
-  tilewidth: number;
-  tileheight: number;
-  layers: TiledLayer[];
-  tilesets: TiledTileset[];
-  properties?: TiledProperty[];
-}
-
-interface TiledLayer {
-  name: string;
-  type: string;
-  data: number[];
-  width: number;
-  height: number;
-  visible: boolean;
-  opacity: number;
-  x?: number;
-  y?: number;
-  properties?: TiledProperty[];
-}
-
-interface TiledTileset {
-  firstgid: number;
-  name: string;
-  tilewidth: number;
-  tileheight: number;
-  tilecount: number;
-  columns: number;
-  image: string;
-  imagewidth: number;
-  imageheight: number;
-  margin?: number;
-  spacing?: number;
-  tiles?: TiledTileData[];
-}
-
-interface TiledTileData {
-  id: number;
-  properties?: TiledProperty[];
-}
-
+/** Legacy Tiled property format */
 interface TiledProperty {
   name: string;
   type: string;
@@ -109,90 +100,65 @@ export class TileMap {
   private dirtyLayers: Set<string> = new Set();
 
   constructor(config: TileMapConfig) {
-    this.tileWidth = config.tileWidth;
-    this.tileHeight = config.tileHeight;
-    this.mapWidth = config.mapWidth;
-    this.mapHeight = config.mapHeight;
-    this.layers = config.layers;
-    this.tilesets = config.tilesets;
+    const { data, tileSize, tilesets: tilesetImages } = config;
+
+    // Extract dimensions from data
+    this.mapWidth = data.width;
+    this.mapHeight = data.height;
+    this.tileWidth = tileSize ?? data.tilewidth;
+    this.tileHeight = tileSize ?? data.tileheight;
+
+    // Process layers
+    this.layers = data.layers.filter(layer => layer.type === 'tilelayer').map(layer => ({
+      name: layer.name,
+      type: 'tilelayer' as const,
+      width: layer.width,
+      height: layer.height,
+      data: layer.data,
+      visible: layer.visible,
+      opacity: layer.opacity,
+      properties: layer.properties,
+      offsetX: 0,
+      offsetY: 0,
+    }));
+
+    // Process tilesets - combine definitions with images
+    this.tilesets = data.tilesets.map((tilesetDef, index) => {
+      const image = tilesetImages[index];
+      if (!image) {
+        throw new Error(`Missing tileset image at index ${index}`);
+      }
+
+      // Parse tile properties
+      const tileProperties = new Map<number, Record<string, any>>();
+      if (tilesetDef.tiles) {
+        for (const tile of tilesetDef.tiles) {
+          if (tile.properties) {
+            tileProperties.set(tile.id, tile.properties);
+          }
+        }
+      }
+
+      return {
+        name: tilesetDef.name,
+        image,
+        firstGid: tilesetDef.firstgid,
+        tileWidth: tilesetDef.tilewidth,
+        tileHeight: tilesetDef.tileheight,
+        imageWidth: tilesetDef.imagewidth,
+        imageHeight: tilesetDef.imageheight,
+        tileCount: tilesetDef.tilecount,
+        columns: tilesetDef.columns,
+        spacing: 0,
+        margin: 0,
+        tileProperties,
+      };
+    });
 
     // Sort tilesets by firstGid for efficient lookup
     this.tilesets.sort((a, b) => a.firstGid - b.firstGid);
   }
 
-  /**
-   * Load TileMap from Tiled JSON format
-   */
-  static async fromTiledJSON(json: TiledJSON | string): Promise<TileMap> {
-    const data: TiledJSON = typeof json === 'string' ? JSON.parse(json) : json;
-
-    // Load tileset images
-    const tilesets: TileSet[] = [];
-    for (const ts of data.tilesets) {
-      const image = await loadImage(ts.image);
-
-      // Parse tile properties
-      const tileProperties = new Map<number, Record<string, any>>();
-      if (ts.tiles) {
-        for (const tileData of ts.tiles) {
-          if (tileData.properties) {
-            const props: Record<string, any> = {};
-            for (const prop of tileData.properties) {
-              props[prop.name] = prop.value;
-            }
-            tileProperties.set(tileData.id, props);
-          }
-        }
-      }
-
-      tilesets.push({
-        name: ts.name,
-        image,
-        firstGid: ts.firstgid,
-        tileWidth: ts.tilewidth,
-        tileHeight: ts.tileheight,
-        imageWidth: ts.imagewidth,
-        imageHeight: ts.imageheight,
-        tileCount: ts.tilecount,
-        columns: ts.columns,
-        spacing: ts.spacing ?? 0,
-        margin: ts.margin ?? 0,
-        tileProperties,
-      });
-    }
-
-    // Parse layers
-    const layers: TileLayer[] = [];
-    for (const layer of data.layers) {
-      if (layer.type !== 'tilelayer') continue; // Skip object layers
-
-      const properties: Record<string, any> = {};
-      if (layer.properties) {
-        for (const prop of layer.properties) {
-          properties[prop.name] = prop.value;
-        }
-      }
-
-      layers.push({
-        name: layer.name,
-        data: layer.data,
-        visible: layer.visible,
-        opacity: layer.opacity,
-        properties,
-        offsetX: layer.x ?? 0,
-        offsetY: layer.y ?? 0,
-      });
-    }
-
-    return new TileMap({
-      tileWidth: data.tilewidth,
-      tileHeight: data.tileheight,
-      mapWidth: data.width,
-      mapHeight: data.height,
-      layers,
-      tilesets,
-    });
-  }
 
   /**
    * Render entire tilemap (or visible portion with camera)
@@ -325,21 +291,20 @@ export class TileMap {
   }
 
   /**
-   * Check if a tile position is solid (collision check)
-   * Checks 'solid' property on tiles in 'collision' layer
+   * Check if tile at position is collidable
    */
-  isSolid(x: number, y: number): boolean {
+  isCollidable(tileX: number, tileY: number): boolean {
     // Check collision layer
     const collisionLayer = this.layers.find(
       (l) => l.name.toLowerCase() === 'collision' || l.properties?.collision === true,
     );
 
     if (collisionLayer) {
-      if (x < 0 || x >= this.mapWidth || y < 0 || y >= this.mapHeight) {
-        return true; // Out of bounds = solid
+      if (tileX < 0 || tileX >= this.mapWidth || tileY < 0 || tileY >= this.mapHeight) {
+        return true; // Out of bounds = collidable
       }
 
-      const index = y * this.mapWidth + x;
+      const index = tileY * this.mapWidth + tileX;
       const gid = collisionLayer.data[index];
 
       if (gid === 0) return false;
@@ -349,26 +314,35 @@ export class TileMap {
       if (tileset && tileset.tileProperties) {
         const localId = gid - tileset.firstGid;
         const props = tileset.tileProperties.get(localId);
-        if (props && props.solid === true) {
+        if (props && (props.collision === true || props.solid === true)) {
           return true;
         }
       }
 
-      // If no specific property, any non-zero tile in collision layer is solid
+      // If no specific property, any non-zero tile in collision layer is collidable
       return gid !== 0;
     }
 
     // No collision layer, check bounds only
-    return x < 0 || x >= this.mapWidth || y < 0 || y >= this.mapHeight;
+    return tileX < 0 || tileX >= this.mapWidth || tileY < 0 || tileY >= this.mapHeight;
+  }
+
+  /** @deprecated Use isCollidable() instead */
+  isSolid(x: number, y: number): boolean {
+    return this.isCollidable(x, y);
   }
 
   /**
-   * Check if world coordinates (pixels) are solid
+   * Check if pixel coordinates are collidable
    */
+  isCollidableAt(x: number, y: number): boolean {
+    const { tileX, tileY } = this.pixelToTile(x, y);
+    return this.isCollidable(tileX, tileY);
+  }
+
+  /** @deprecated Use isCollidableAt() instead */
   isSolidAt(worldX: number, worldY: number): boolean {
-    const tileX = Math.floor(worldX / this.tileWidth);
-    const tileY = Math.floor(worldY / this.tileHeight);
-    return this.isSolid(tileX, tileY);
+    return this.isCollidableAt(worldX, worldY);
   }
 
   /**
@@ -399,9 +373,38 @@ export class TileMap {
   }
 
   /**
-   * Get tile properties
+   * Get tile properties at position
    */
-  getTileProperties(gid: number): Record<string, any> | null {
+  getTileProperties(tileX: number, tileY: number, layerName?: string): TileProperties | null {
+    if (tileX < 0 || tileX >= this.mapWidth || tileY < 0 || tileY >= this.mapHeight) {
+      return null;
+    }
+
+    const layer = layerName ? this.getLayerByName(layerName) : this.layers[0];
+    if (!layer) return null;
+
+    const index = tileY * this.mapWidth + tileX;
+    const gid = layer.data[index];
+
+    if (gid === 0) return null;
+
+    const tileset = this.getTilesetForGid(gid);
+    if (!tileset || !tileset.tileProperties) return null;
+
+    const localId = gid - tileset.firstGid;
+    const props = tileset.tileProperties.get(localId);
+    if (!props) return null;
+
+    return {
+      id: localId,
+      properties: props as any,
+    };
+  }
+
+  /**
+   * Get tile properties by GID (internal helper)
+   */
+  private getTilePropertiesByGid(gid: number): Record<string, any> | null {
     const tileset = this.getTilesetForGid(gid);
     if (!tileset || !tileset.tileProperties) return null;
 
@@ -424,33 +427,49 @@ export class TileMap {
   }
 
   /**
+   * Convert pixel coordinates to tile coordinates
+   */
+  pixelToTile(x: number, y: number): { tileX: number; tileY: number } {
+    return {
+      tileX: Math.floor(x / this.tileWidth),
+      tileY: Math.floor(y / this.tileHeight),
+    };
+  }
+
+  /**
+   * Convert tile coordinates to pixel coordinates
+   */
+  tileToPixel(tileX: number, tileY: number): { x: number; y: number } {
+    return {
+      x: tileX * this.tileWidth,
+      y: tileY * this.tileHeight,
+    };
+  }
+
+  /**
    * Get map dimensions in pixels
    */
-  getWorldSize(): { width: number; height: number } {
+  getPixelSize(): { width: number; height: number } {
     return {
       width: this.mapWidth * this.tileWidth,
       height: this.mapHeight * this.tileHeight,
     };
   }
 
-  /**
-   * Convert world coordinates to tile coordinates
-   */
+  /** @deprecated Use pixelToTile() instead */
   worldToTile(x: number, y: number): { x: number; y: number } {
-    return {
-      x: Math.floor(x / this.tileWidth),
-      y: Math.floor(y / this.tileHeight),
-    };
+    const result = this.pixelToTile(x, y);
+    return { x: result.tileX, y: result.tileY };
   }
 
-  /**
-   * Convert tile coordinates to world coordinates (top-left corner)
-   */
+  /** @deprecated Use tileToPixel() instead */
   tileToWorld(x: number, y: number): { x: number; y: number } {
-    return {
-      x: x * this.tileWidth,
-      y: y * this.tileHeight,
-    };
+    return this.tileToPixel(x, y);
+  }
+
+  /** @deprecated Use getPixelSize() instead */
+  getWorldSize(): { width: number; height: number } {
+    return this.getPixelSize();
   }
 
   /**
