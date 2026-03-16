@@ -25,8 +25,19 @@ export interface TileMapConfig {
   data: TiledMapData;
   /** Tile size in pixels (default: from data) */
   tileSize?: number;
-  /** Tileset images */
-  tilesets: HTMLImageElement[];
+  /** Tileset images (optional if colorMap provided) */
+  tilesets?: HTMLImageElement[];
+  /**
+   * Programmatic tile rendering — map tile GID to color/pattern.
+   * When provided, tiles are rendered as colored rectangles instead of tileset images.
+   * Useful when no tileset images are available (AI-generated maps).
+   *
+   * Example:
+   *   colorMap: { 1: '#4a7c3f', 2: '#8b7355', 3: '#3498db', 4: '#2d5016' }
+   *   // or with patterns:
+   *   colorMap: { 1: { fill: '#4a7c3f', stroke: '#3d6b35', label: '🌿' } }
+   */
+  colorMap?: Record<number, string | { fill: string; stroke?: string; label?: string }>;
 }
 
 export interface TileLayer {
@@ -87,6 +98,26 @@ interface TiledProperty {
   value: any;
 }
 
+/** Default color palette for programmatic rendering when no colorMap provided */
+const DEFAULT_TILE_COLORS: Record<number, string> = {
+  1: '#4a7c3f', // grass (dark green)
+  2: '#8b7355', // dirt/path (brown)
+  3: '#3498db', // water (blue)
+  4: '#2d5016', // tree/forest (darker green)
+  5: '#95a5a6', // stone/rock (gray)
+  6: '#c0392b', // lava/danger (red)
+  7: '#f39c12', // sand (yellow)
+  8: '#7f8c8d', // wall (dark gray)
+  9: '#e8d5b7', // wood/floor (light brown)
+  10: '#2c3e50', // cave/dark (very dark)
+  11: '#27ae60', // bush (medium green)
+  12: '#d4a574', // bridge (tan)
+  13: '#ecf0f1', // snow (white)
+  14: '#8e44ad', // magic/crystal (purple)
+  15: '#e67e22', // roof (orange)
+  16: '#1abc9c', // shallow water (teal)
+};
+
 export class TileMap {
   private tileWidth: number;
   private tileHeight: number;
@@ -94,19 +125,23 @@ export class TileMap {
   private mapHeight: number;
   private layers: TileLayer[];
   private tilesets: TileSet[];
+  private colorMap: Record<number, string | { fill: string; stroke?: string; label?: string }> | null;
 
   // Cache for rendering
   private layerCanvases: Map<string, HTMLCanvasElement> = new Map();
   private dirtyLayers: Set<string> = new Set();
 
   constructor(config: TileMapConfig) {
-    const { data, tileSize, tilesets: tilesetImages } = config;
+    const { data, tileSize, tilesets: tilesetImages, colorMap } = config;
 
     // Extract dimensions from data
     this.mapWidth = data.width;
     this.mapHeight = data.height;
     this.tileWidth = tileSize ?? data.tilewidth;
     this.tileHeight = tileSize ?? data.tileheight;
+
+    // Store colorMap for programmatic rendering
+    this.colorMap = colorMap ?? null;
 
     // Process layers
     this.layers = data.layers.filter(layer => layer.type === 'tilelayer').map(layer => ({
@@ -115,48 +150,50 @@ export class TileMap {
       width: layer.width,
       height: layer.height,
       data: layer.data,
-      visible: layer.visible,
-      opacity: layer.opacity,
+      visible: layer.visible !== false,
+      opacity: layer.opacity ?? 1,
       properties: layer.properties,
       offsetX: 0,
       offsetY: 0,
     }));
 
-    // Process tilesets - combine definitions with images
-    this.tilesets = data.tilesets.map((tilesetDef, index) => {
-      const image = tilesetImages[index];
-      if (!image) {
-        throw new Error(`Missing tileset image at index ${index}`);
-      }
+    // Process tilesets - only if images provided (skip in colorMap mode)
+    if (tilesetImages && tilesetImages.length > 0) {
+      this.tilesets = data.tilesets.map((tilesetDef, index) => {
+        const image = tilesetImages[index];
+        if (!image) {
+          throw new Error(`Missing tileset image at index ${index}`);
+        }
 
-      // Parse tile properties
-      const tileProperties = new Map<number, Record<string, any>>();
-      if (tilesetDef.tiles) {
-        for (const tile of tilesetDef.tiles) {
-          if (tile.properties) {
-            tileProperties.set(tile.id, tile.properties);
+        const tileProperties = new Map<number, Record<string, any>>();
+        if (tilesetDef.tiles) {
+          for (const tile of tilesetDef.tiles) {
+            if (tile.properties) {
+              tileProperties.set(tile.id, tile.properties);
+            }
           }
         }
-      }
 
-      return {
-        name: tilesetDef.name,
-        image,
-        firstGid: tilesetDef.firstgid,
-        tileWidth: tilesetDef.tilewidth,
-        tileHeight: tilesetDef.tileheight,
-        imageWidth: tilesetDef.imagewidth,
-        imageHeight: tilesetDef.imageheight,
-        tileCount: tilesetDef.tilecount,
-        columns: tilesetDef.columns,
-        spacing: 0,
-        margin: 0,
-        tileProperties,
-      };
-    });
-
-    // Sort tilesets by firstGid for efficient lookup
-    this.tilesets.sort((a, b) => a.firstGid - b.firstGid);
+        return {
+          name: tilesetDef.name,
+          image,
+          firstGid: tilesetDef.firstgid,
+          tileWidth: tilesetDef.tilewidth,
+          tileHeight: tilesetDef.tileheight,
+          imageWidth: tilesetDef.imagewidth,
+          imageHeight: tilesetDef.imageheight,
+          tileCount: tilesetDef.tilecount,
+          columns: tilesetDef.columns,
+          spacing: 0,
+          margin: 0,
+          tileProperties,
+        };
+      });
+      this.tilesets.sort((a, b) => a.firstGid - b.firstGid);
+    } else {
+      // Programmatic mode — no tileset images needed
+      this.tilesets = [];
+    }
   }
 
 
@@ -278,6 +315,44 @@ export class TileMap {
     worldY: number,
     camera?: Camera,
   ): void {
+    // Convert to screen coordinates if camera provided
+    let destX = worldX;
+    let destY = worldY;
+    if (camera) {
+      const screen = camera.worldToScreen(worldX, worldY);
+      destX = screen.screenX;
+      destY = screen.screenY;
+    }
+
+    // Programmatic (colorMap) rendering — no tileset images needed
+    if (this.tilesets.length === 0) {
+      const colorDef = this.colorMap?.[gid] ?? DEFAULT_TILE_COLORS[gid] ?? '#333';
+      const fill = typeof colorDef === 'string' ? colorDef : colorDef.fill;
+      const stroke = typeof colorDef === 'object' ? colorDef.stroke : undefined;
+      const label = typeof colorDef === 'object' ? colorDef.label : undefined;
+
+      ctx.fillStyle = fill;
+      ctx.fillRect(destX, destY, this.tileWidth, this.tileHeight);
+
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(destX + 0.5, destY + 0.5, this.tileWidth - 1, this.tileHeight - 1);
+      }
+
+      if (label && this.tileWidth >= 16) {
+        ctx.fillStyle = '#fff';
+        ctx.font = `${Math.floor(this.tileWidth * 0.6)}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, destX + this.tileWidth / 2, destY + this.tileHeight / 2);
+        ctx.textAlign = 'start';
+        ctx.textBaseline = 'alphabetic';
+      }
+      return;
+    }
+
+    // Tileset image rendering
     const tileset = this.getTilesetForGid(gid);
     if (!tileset) return;
 
@@ -291,15 +366,6 @@ export class TileMap {
 
     const sourceX = margin + tileX * (tileset.tileWidth + spacing);
     const sourceY = margin + tileY * (tileset.tileHeight + spacing);
-
-    // Convert to screen coordinates if camera provided
-    let destX = worldX;
-    let destY = worldY;
-    if (camera) {
-      const screen = camera.worldToScreen(worldX, worldY);
-      destX = screen.screenX;
-      destY = screen.screenY;
-    }
 
     ctx.drawImage(
       tileset.image,
